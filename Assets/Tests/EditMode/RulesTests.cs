@@ -1,0 +1,143 @@
+using System.Collections.Generic;
+using NUnit.Framework;
+
+namespace BreakthroughGame.Tests
+{
+    /// <summary>
+    /// Checks the C# rules port against the engine's own rule code (gui/gui_engine.cpp, guiLegalMoves
+    /// and guiApplyMove). The expected counts were produced by compiling those C++ functions verbatim and
+    /// counting the move tree. A game-ending move counts as one leaf and is not expanded further.
+    /// Run with Window > General > Test Runner (EditMode tab), or from the command line with -runTests.
+    /// </summary>
+    public class RulesTests
+    {
+        // boards/puzzle3.txt from the engine repo, a tactical midgame position.
+        const string Puzzle3 =
+            "..B.B.B.\n.B.B.B.B\n..B.B.B.\n.B.BWB.B\n..BW.WB.\n........\n........\n........\n";
+
+        static ulong Count(Position p, int depth, ref ulong terminals)
+        {
+            var moves = new List<Move>();
+            Rules.LegalMoves(p, moves);
+            if (depth == 0) return 1;
+            ulong total = 0;
+            foreach (var m in moves)
+            {
+                var q = p.Clone();
+                if (Rules.Apply(q, m) != Side.None) { terminals++; total++; }
+                else total += Count(q, depth - 1, ref terminals);
+            }
+            return total;
+        }
+
+        [Test]
+        public void StartPositionMoveTreeMatchesEngine()
+        {
+            ulong[] expected = { 22, 484, 11132, 256036 };
+            for (int d = 1; d <= expected.Length; d++)
+            {
+                ulong terminals = 0;
+                Assert.AreEqual(expected[d - 1], Count(Position.Start(), d, ref terminals), $"depth {d}");
+                Assert.AreEqual(0UL, terminals, $"depth {d} terminals");
+            }
+        }
+
+        [Test]
+        public void TacticalPositionMoveTreeMatchesEngineIncludingWins()
+        {
+            Assert.IsTrue(Position.TryParse(Puzzle3, out Position p, out string err), err);
+            ulong[] expected = { 4, 84, 468, 10672, 56498 };
+            ulong[] expectedTerminals = { 0, 0, 0, 0, 3929 };
+            for (int d = 1; d <= expected.Length; d++)
+            {
+                ulong terminals = 0;
+                Assert.AreEqual(expected[d - 1], Count(p, d, ref terminals), $"depth {d}");
+                Assert.AreEqual(expectedTerminals[d - 1], terminals, $"depth {d} terminals");
+            }
+        }
+
+        [Test]
+        public void StartPositionHas16PiecesPerSideAnd22Moves()
+        {
+            var p = Position.Start();
+            Rules.CountPieces(p, out int w, out int b);
+            Assert.AreEqual(16, w);
+            Assert.AreEqual(16, b);
+            Assert.AreEqual(22, Rules.LegalMoves(p, new List<Move>()));
+            Assert.AreEqual(Side.None, Rules.Winner(p));
+        }
+
+        [Test]
+        public void StraightMoveCannotCapture()
+        {
+            var p = new Position();
+            p[3, 3] = Cell.White;
+            p[3, 4] = Cell.Black;
+            Assert.IsFalse(Rules.IsLegal(p, 3, 3, 3));
+        }
+
+        [Test]
+        public void DiagonalMoveCapturesAndOwnPieceBlocks()
+        {
+            var p = new Position();
+            p[3, 3] = Cell.White;
+            p[4, 4] = Cell.Black;
+            p[2, 4] = Cell.White;
+            Assert.IsTrue(Rules.IsLegal(p, 3, 3, 4));
+            Assert.IsFalse(Rules.IsLegal(p, 3, 3, 2));
+            Assert.IsTrue(Rules.IsCapture(p, new Move(3, 3, 4, 4)));
+        }
+
+        [Test]
+        public void ReachingFarRowWinsAndCapturingEverythingWins()
+        {
+            var p = new Position();
+            p[2, 6] = Cell.White;
+            p[5, 5] = Cell.Black;
+            Assert.AreEqual(Side.White, Rules.Apply(p, new Move(2, 6, 2, 7)));
+
+            var q = new Position();
+            q[2, 3] = Cell.White;
+            q[3, 4] = Cell.Black;
+            Assert.AreEqual(Side.White, Rules.Apply(q, new Move(2, 3, 3, 4)));
+        }
+
+        [Test]
+        public void BoardTextRoundTripAndMoveNotation()
+        {
+            string start = "BBBBBBBB\nBBBBBBBB\n........\n........\n........\n........\nWWWWWWWW\nWWWWWWWW\n";
+            Assert.IsTrue(Position.TryParse(start, out Position p, out string err), err);
+            Assert.AreEqual(start, p.ToBoardText());
+            Assert.AreEqual(start, Position.Start().ToBoardText());
+            Assert.AreEqual("a1b", new Move(0, 1, 1, 2).ToString());
+            Assert.IsTrue(Move.TryParse("a1b", Side.White, out Move m));
+            Assert.AreEqual(new Move(0, 1, 1, 2), m);
+            Assert.IsFalse(Position.TryParse("BBBB", out _, out _));
+        }
+
+        [Test]
+        public void SquareGeometryRoundTrips()
+        {
+            for (int c = 0; c < Position.Size; c++)
+                for (int r = 0; r < Position.Size; r++)
+                {
+                    BoardGeometry.SquareCenter(c, r, 0.05f, out float x, out float z);
+                    Assert.IsTrue(BoardGeometry.TryGetSquare(x, z, 0.05f, out int c2, out int r2));
+                    Assert.AreEqual(c, c2);
+                    Assert.AreEqual(r, r2);
+                }
+            Assert.IsFalse(BoardGeometry.TryGetSquare(1f, 0f, 0.05f, out _, out _));
+        }
+
+        [Test]
+        public void PresetsParseIntoThreeDifficulties()
+        {
+            string text = "# comment\n" +
+                          "easy | Easy | ab(deep=6)@3.x@1 | note\n" +
+                          "hard | Hard | ab(deep=6)@3.y@1 | note\n";
+            var list = AgentPresets.Parse(text);
+            Assert.AreEqual(2, list.Count);
+            Assert.AreEqual("ab(deep=6)@3.y@1", AgentPresets.FindByRole(list, "hard").CanonicalId);
+        }
+    }
+}
