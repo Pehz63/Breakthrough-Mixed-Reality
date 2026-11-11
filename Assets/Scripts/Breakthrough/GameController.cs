@@ -36,6 +36,9 @@ namespace BreakthroughGame
         readonly Stack<Position> history = new Stack<Position>();
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
+        /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
+        const string Version = "v0.6";
+        string lastSource = "";
         Vector3 placedPos;
         Quaternion placedRot = Quaternion.identity;
         bool gameOver;
@@ -58,19 +61,26 @@ namespace BreakthroughGame
             public Transform anchor;
             public OVRHand hand;
             public bool prevPinch;
+            public readonly Queue<Ray> history = new Queue<Ray>();
         }
         readonly List<Source> sources = new List<Source>();
 
         struct Aim
         {
             public bool valid, down;
-            public Ray ray;
+            public Ray ray, stableRay;
+            public string source;
         }
 
         Transform Head => rig != null ? rig.centerEyeAnchor : (Camera.main != null ? Camera.main.transform : transform);
 
         void Start()
         {
+            // The Interaction SDK rig includes a first-person locomotor with gravity. With no floor collider in the
+            // scene it drops the whole rig forever, which carries the player away from the placed board.
+            foreach (var locomotor in FindObjectsByType<Oculus.Interaction.Locomotion.FirstPersonLocomotor>())
+                locomotor.GravityFactor = 0f;
+
             if (rig == null) rig = FindAnyObjectByType<OVRCameraRig>();
             if (envRaycast == null) envRaycast = FindAnyObjectByType<EnvironmentRaycastManager>();
 
@@ -90,6 +100,7 @@ namespace BreakthroughGame
             BuildRayVisuals();
             BuildStatusText();
             BuildButtons();
+            BuildTextExperiment();
 
             NewGame();
             // Start the board in front of the user until they place it.
@@ -193,6 +204,14 @@ namespace BreakthroughGame
         void Update()
         {
             var aim = ReadAim();
+            string src = aim.valid ? aim.source : "none";
+            if (src != lastSource)
+            {
+                Debug.Log($"[Breakthrough {Version}] Input source changed: {lastSource} -> {src}");
+                lastSource = src;
+            }
+            if (aim.valid && aim.down)
+                Debug.Log($"[Breakthrough {Version}] Press from {aim.source}, placing={placing}, aim valid={aim.valid}");
             if (placing)
             {
                 Vector3 point = default;
@@ -207,6 +226,7 @@ namespace BreakthroughGame
                     UpdateRayVisual(aim, point, true);
                     if (aim.down)
                     {
+                        if (TryPlacementPoint(aim.stableRay, out Vector3 stablePoint)) PositionBoard(stablePoint);
                         placing = false;
                         placedPos = board.transform.position;
                         placedRot = board.transform.rotation;
@@ -219,7 +239,7 @@ namespace BreakthroughGame
             else
             {
                 UpdateRayVisual(aim, default, false);
-                if (aim.valid && aim.down) HandlePress(aim.ray);
+                if (aim.valid && aim.down) HandlePress(aim.stableRay);
             }
             PollAI();
         }
@@ -234,11 +254,6 @@ namespace BreakthroughGame
                 Debug.LogWarning($"[Breakthrough] Board was moved by something else to {board.transform.position}. Restoring {placedPos}.");
                 board.transform.SetPositionAndRotation(placedPos, placedRot);
             }
-            var t = statusText.transform;
-            t.position = board.transform.position + board.transform.up * 0.12f + board.transform.forward * (board.HalfExtent + 0.02f);
-            Vector3 away = t.position - Head.position;
-            away.y = 0f;
-            if (away.sqrMagnitude > 1e-4f) t.rotation = Quaternion.LookRotation(away.normalized, Vector3.up);
         }
 
         Aim ReadAim()
@@ -265,18 +280,35 @@ namespace BreakthroughGame
                     s.prevPinch = pinch;
                     if (avail) ray = new Ray(s.hand.PointerPose.position, s.hand.PointerPose.forward);
                 }
-                if (!avail) continue;
+                if (!avail)
+                {
+                    s.history.Clear();
+                    continue;
+                }
+                // A press nudges the pointer, so presses use the pose from a few frames earlier.
+                s.history.Enqueue(ray);
+                if (s.history.Count > 8) s.history.Dequeue();
                 if (!best.valid || (down && !best.down))
-                    best = new Aim { valid = true, down = down, ray = ray };
+                    best = new Aim
+                    {
+                        valid = true,
+                        down = down,
+                        ray = ray,
+                        stableRay = s.history.Peek(),
+                        source = s.hand == null ? s.controller.ToString() : "Hand " + s.hand.GetHand()
+                    };
             }
 #if ENABLE_INPUT_SYSTEM
             if (!best.valid && Application.isEditor && Mouse.current != null && Camera.main != null)
             {
+                var mouseRay = Camera.main.ScreenPointToRay(Mouse.current.position.ReadValue());
                 best = new Aim
                 {
                     valid = true,
                     down = Mouse.current.leftButton.wasPressedThisFrame,
-                    ray = Camera.main.ScreenPointToRay(Mouse.current.position.ReadValue())
+                    ray = mouseRay,
+                    stableRay = mouseRay,
+                    source = "Mouse"
                 };
             }
 #endif
@@ -439,14 +471,18 @@ namespace BreakthroughGame
 
         void BuildStatusText()
         {
+            // A plain child of the board, so it is placed by the same transform as the tiles and pieces.
+            // Its front faces the White side, where the player stands.
             var go = new GameObject("Status");
-            go.transform.SetParent(transform, false);
+            go.transform.SetParent(board.transform, false);
+            go.transform.localPosition = new Vector3(0f, 0.1f, board.HalfExtent + 0.03f);
+            go.transform.localRotation = Quaternion.identity;
             statusText = go.AddComponent<TextMeshPro>();
             statusText.alignment = TextAlignmentOptions.Center;
             statusText.enableAutoSizing = true;
             statusText.fontSizeMin = 0.1f;
             statusText.fontSizeMax = 0.4f;
-            statusText.rectTransform.sizeDelta = new Vector2(0.5f, 0.05f);
+            statusText.rectTransform.sizeDelta = new Vector2(0.5f, 0.08f);
             statusText.color = Color.white;
         }
 
@@ -465,7 +501,36 @@ namespace BreakthroughGame
                 string who = pos.SideToMove == Side.White ? "White" : "Black";
                 s = aiEnabled ? "Your move (White)" : who + " to move";
             }
-            statusText.text = s;
+            statusText.text = s + "\n" + Version;
+        }
+
+        [Header("Text shader experiment (temporary)")]
+        public Material textMatB;
+        public Material textMatC;
+
+        /// <summary>
+        /// Temporary diagnostic. Three labels above the board use different TMP shaders so the headset
+        /// shows which one stays fixed in space when the head moves or tilts.
+        /// A = project default, B = URP Unlit shader graph, C = non-mobile TMP_SDF.
+        /// </summary>
+        void BuildTextExperiment()
+        {
+            var materials = new Material[] { null, textMatB, textMatC };
+            string[] names = { "A default", "B URP", "C SDF" };
+            for (int i = 0; i < 3; i++)
+            {
+                var go = new GameObject("Text " + names[i]);
+                go.transform.SetParent(board.transform, false);
+                go.transform.localPosition = new Vector3((i - 1) * 0.14f, 0.2f, board.HalfExtent + 0.03f);
+                var tmp = go.AddComponent<TextMeshPro>();
+                if (materials[i] != null) tmp.fontSharedMaterial = materials[i];
+                tmp.text = names[i];
+                tmp.alignment = TextAlignmentOptions.Center;
+                tmp.enableAutoSizing = false;
+                tmp.fontSize = 0.25f;
+                tmp.rectTransform.sizeDelta = new Vector2(0.13f, 0.04f);
+                tmp.color = Color.white;
+            }
         }
 
         void BuildButtons()
@@ -497,14 +562,14 @@ namespace BreakthroughGame
             var t = new GameObject("Label");
             t.transform.SetParent(root.transform, false);
             // Lay the text flat on the button's top face, readable from the player's side.
-            t.transform.localPosition = new Vector3(0f, 0.0165f, 0f);
+            t.transform.localPosition = new Vector3(0f, 0.022f, 0f);
             t.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
             var tmp = t.AddComponent<TextMeshPro>();
             tmp.text = label;
             tmp.alignment = TextAlignmentOptions.Center;
-            tmp.enableAutoSizing = true;
-            tmp.fontSizeMin = 0.05f;
-            tmp.fontSizeMax = 0.3f;
+            tmp.enableAutoSizing = false;
+            tmp.fontSize = 0.17f;
+            tmp.textWrappingMode = TextWrappingModes.NoWrap;
             tmp.rectTransform.sizeDelta = new Vector2(0.07f, 0.03f);
             tmp.color = Color.white;
             labelText = tmp;
