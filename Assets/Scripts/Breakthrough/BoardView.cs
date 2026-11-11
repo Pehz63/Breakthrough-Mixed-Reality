@@ -27,12 +27,39 @@ namespace BreakthroughGame
         public Material captureMat;
 
         readonly GameObject[,] pieces = new GameObject[Position.Size, Position.Size];
+        readonly Cell[,] pieceCells = new Cell[Position.Size, Position.Size];
         readonly List<GameObject> markers = new List<GameObject>();
         bool tilesBuilt;
+        Side breathing = Side.None;
+
+        [Header("Turn indicator")]
+        [Tooltip("Seconds for one full grow-and-shrink cycle of the side to move.")]
+        public float breathPeriod = 2.4f;
+        [Tooltip("Peak size change as a fraction of normal size.")]
+        [Range(0f, 0.3f)] public float breathAmount = 0.08f;
 
         public float HalfExtent => Position.Size * squareSize * 0.5f;
 
         void Awake() => BuildTiles();
+
+        /// <summary>Makes the given side's pieces slowly grow and shrink. Side.None stops all breathing.</summary>
+        public void SetBreathing(Side side) => breathing = side;
+
+        void Update()
+        {
+            float d = squareSize * pieceDiameterFraction;
+            float wave = Mathf.Sin(Time.time * (2f * Mathf.PI / breathPeriod));
+            for (int c = 0; c < Position.Size; c++)
+                for (int r = 0; r < Position.Size; r++)
+                {
+                    var p = pieces[c, r];
+                    if (p == null) continue;
+                    Cell cell = pieceCells[c, r];
+                    bool active = (cell == Cell.White && breathing == Side.White) || (cell == Cell.Black && breathing == Side.Black);
+                    float k = active ? 1f + breathAmount * wave : 1f;
+                    p.transform.localScale = new Vector3(d * k, pieceHeight * 0.5f * k, d * k);
+                }
+        }
 
         void BuildTiles()
         {
@@ -98,6 +125,7 @@ namespace BreakthroughGame
                     if (pieces[c, r] != null) Destroy(pieces[c, r]);
                     pieces[c, r] = null;
                     Cell cell = pos[c, r];
+                    pieceCells[c, r] = cell;
                     if (cell != Cell.Empty) pieces[c, r] = CreatePiece(cell, c, r);
                 }
         }
@@ -109,7 +137,9 @@ namespace BreakthroughGame
             var captured = pieces[m.Dx, m.Dy];
             if (captured != null) Destroy(captured);
             pieces[m.Dx, m.Dy] = moving;
+            pieceCells[m.Dx, m.Dy] = pieceCells[m.Sx, m.Sy];
             pieces[m.Sx, m.Sy] = null;
+            pieceCells[m.Sx, m.Sy] = Cell.Empty;
             if (moving != null) StartCoroutine(Slide(moving.transform, PieceLocalPosition(m.Dx, m.Dy)));
         }
 
@@ -160,7 +190,11 @@ namespace BreakthroughGame
             ClearMarkers();
             AddMarker(col, row, selectMat, 0.98f);
             foreach (var d in destinations)
-                AddMarker(d.Dx, d.Dy, pos[d.Dx, d.Dy] != Cell.Empty ? captureMat : legalMat, 0.6f);
+            {
+                // A capture marker is wider than the piece it sits under, so it shows as a red ring around it.
+                bool capture = pos[d.Dx, d.Dy] != Cell.Empty;
+                AddMarker(d.Dx, d.Dy, capture ? captureMat : legalMat, capture ? 0.94f : 0.6f);
+            }
         }
 
         /// <summary>Intersects a world-space ray with the board plane and returns the square under it, if any.</summary>

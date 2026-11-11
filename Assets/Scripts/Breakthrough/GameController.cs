@@ -40,7 +40,7 @@ namespace BreakthroughGame
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v0.7";
+        const string Version = "v1.0";
         string lastSource = "";
         Vector3 placedPos;
         Quaternion placedRot = Quaternion.identity;
@@ -491,6 +491,8 @@ namespace BreakthroughGame
 
         void UpdateStatus()
         {
+            // The side to move (or the winner, once the game ends) breathes. Nothing breathes while placing.
+            board.SetBreathing(placing ? Side.None : gameOver ? winner : pos.SideToMove);
             if (statusText == null) return;
             string s;
             if (placing)
@@ -504,30 +506,63 @@ namespace BreakthroughGame
                 string who = pos.SideToMove == Side.White ? "White" : "Black";
                 s = aiEnabled ? "Your move (White)" : who + " to move";
             }
-            statusText.text = s + "\n" + Version;
+            statusText.text = "<b>Breakthrough " + Version + "</b>\n" + s;
         }
 
+        const float ButtonFontSize = 0.17f;
+        const float ButtonGap = 0.012f;
+        const float ButtonPadding = 0.024f;
+
+        /// <summary>
+        /// Four buttons spanning the full board width, outer edges flush with the board corners.
+        /// Each width is proportional to its measured label width, so long labels get more room.
+        /// </summary>
         void BuildButtons()
         {
             float z = -(board.HalfExtent + 0.045f);
-            AddButton("New Game", 0, z, NewGame, out _);
-            AddButton("Undo", 1, z, Undo, out _);
-            AddButton("Move Board", 2, z, BeginPlacing, out _);
-            AddButton(aiEnabled ? "AI: On" : "AI: Off", 3, z, ToggleAI, out aiLabel);
+            // Measure with the longest form of the AI label so toggling it never overflows.
+            string[] labels = { "New Game", "Undo", "Move Board", "AI: Off" };
+            Action[] actions = { NewGame, Undo, BeginPlacing, ToggleAI };
+
+            var probeGo = new GameObject("Label Probe");
+            var probe = probeGo.AddComponent<TextMeshPro>();
+            probe.fontSize = ButtonFontSize;
+            probe.textWrappingMode = TextWrappingModes.NoWrap;
+            if (textMat != null) probe.fontSharedMaterial = textMat;
+            var want = new float[labels.Length];
+            float sum = 0f;
+            for (int i = 0; i < labels.Length; i++)
+            {
+                want[i] = probe.GetPreferredValues(labels[i]).x + ButtonPadding;
+                sum += want[i];
+            }
+            Destroy(probeGo);
+
+            float usable = board.HalfExtent * 2f - ButtonGap * (labels.Length - 1);
+            float scale = usable / sum;
+            float left = -board.HalfExtent;
+            for (int i = 0; i < labels.Length; i++)
+            {
+                float width = want[i] * scale;
+                string text = i == 3 ? (aiEnabled ? "AI: On" : "AI: Off") : labels[i];
+                AddButton(text, left + width * 0.5f, width, z, actions[i], out var labelText);
+                if (i == 3) aiLabel = labelText;
+                left += width + ButtonGap;
+            }
         }
 
-        void AddButton(string label, int index, float z, Action action, out TextMeshPro labelText)
+        void AddButton(string label, float x, float width, float z, Action action, out TextMeshPro labelText)
         {
             // The root stays at unit scale so the label is not distorted. The cube child is the visual and the collider.
             var root = new GameObject("Button " + label);
             root.transform.SetParent(board.transform, false);
-            root.transform.localPosition = new Vector3((index - 1.5f) * 0.09f, 0f, z);
+            root.transform.localPosition = new Vector3(x, 0f, z);
 
             var b = GameObject.CreatePrimitive(PrimitiveType.Cube);
             b.name = "Body";
             b.transform.SetParent(root.transform, false);
             b.transform.localPosition = new Vector3(0f, 0.0075f, 0f);
-            b.transform.localScale = new Vector3(0.08f, 0.015f, 0.035f);
+            b.transform.localScale = new Vector3(width, 0.015f, 0.035f);
             var mr = b.GetComponent<MeshRenderer>();
             mr.sharedMaterial = buttonMat;
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -542,9 +577,9 @@ namespace BreakthroughGame
             tmp.text = label;
             tmp.alignment = TextAlignmentOptions.Center;
             tmp.enableAutoSizing = false;
-            tmp.fontSize = 0.17f;
+            tmp.fontSize = ButtonFontSize;
             tmp.textWrappingMode = TextWrappingModes.NoWrap;
-            tmp.rectTransform.sizeDelta = new Vector2(0.07f, 0.03f);
+            tmp.rectTransform.sizeDelta = new Vector2(width, 0.03f);
             tmp.color = Color.white;
             if (textMat != null) tmp.fontSharedMaterial = textMat;
             labelText = tmp;
