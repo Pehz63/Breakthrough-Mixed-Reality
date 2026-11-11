@@ -80,6 +80,7 @@ public static class BreakthroughSceneSetup
         gc.envRaycast = erm;
         gc.buttonMat = Mat("Button", lit, new Color(0.15f, 0.35f, 0.6f));
         gc.rayMat = Mat("Ray", unlit, new Color(0.4f, 0.8f, 1f));
+        gc.textMat = AssetDatabase.LoadAssetAtPath<Material>("Assets/Materials/Breakthrough/TextB_URP.mat");
 
         AssetDatabase.SaveAssets();
         EditorSceneManager.MarkSceneDirty(scene);

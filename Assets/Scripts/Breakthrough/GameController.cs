@@ -25,6 +25,9 @@ namespace BreakthroughGame
         [Header("Materials")]
         public Material buttonMat;
         public Material rayMat;
+        [Tooltip("TMP material using the URP Unlit shader graph. The default TMP shader is drawn at the wrong depth in the headset.")]
+        [UnityEngine.Serialization.FormerlySerializedAs("textMatB")]
+        public Material textMat;
 
         [Header("Settings")]
         public bool aiEnabled = true;
@@ -37,7 +40,7 @@ namespace BreakthroughGame
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v0.6";
+        const string Version = "v0.7";
         string lastSource = "";
         Vector3 placedPos;
         Quaternion placedRot = Quaternion.identity;
@@ -100,7 +103,6 @@ namespace BreakthroughGame
             BuildRayVisuals();
             BuildStatusText();
             BuildButtons();
-            BuildTextExperiment();
 
             NewGame();
             // Start the board in front of the user until they place it.
@@ -484,6 +486,7 @@ namespace BreakthroughGame
             statusText.fontSizeMax = 0.4f;
             statusText.rectTransform.sizeDelta = new Vector2(0.5f, 0.08f);
             statusText.color = Color.white;
+            if (textMat != null) statusText.fontSharedMaterial = textMat;
         }
 
         void UpdateStatus()
@@ -502,35 +505,6 @@ namespace BreakthroughGame
                 s = aiEnabled ? "Your move (White)" : who + " to move";
             }
             statusText.text = s + "\n" + Version;
-        }
-
-        [Header("Text shader experiment (temporary)")]
-        public Material textMatB;
-        public Material textMatC;
-
-        /// <summary>
-        /// Temporary diagnostic. Three labels above the board use different TMP shaders so the headset
-        /// shows which one stays fixed in space when the head moves or tilts.
-        /// A = project default, B = URP Unlit shader graph, C = non-mobile TMP_SDF.
-        /// </summary>
-        void BuildTextExperiment()
-        {
-            var materials = new Material[] { null, textMatB, textMatC };
-            string[] names = { "A default", "B URP", "C SDF" };
-            for (int i = 0; i < 3; i++)
-            {
-                var go = new GameObject("Text " + names[i]);
-                go.transform.SetParent(board.transform, false);
-                go.transform.localPosition = new Vector3((i - 1) * 0.14f, 0.2f, board.HalfExtent + 0.03f);
-                var tmp = go.AddComponent<TextMeshPro>();
-                if (materials[i] != null) tmp.fontSharedMaterial = materials[i];
-                tmp.text = names[i];
-                tmp.alignment = TextAlignmentOptions.Center;
-                tmp.enableAutoSizing = false;
-                tmp.fontSize = 0.25f;
-                tmp.rectTransform.sizeDelta = new Vector2(0.13f, 0.04f);
-                tmp.color = Color.white;
-            }
         }
 
         void BuildButtons()
@@ -572,6 +546,7 @@ namespace BreakthroughGame
             tmp.textWrappingMode = TextWrappingModes.NoWrap;
             tmp.rectTransform.sizeDelta = new Vector2(0.07f, 0.03f);
             tmp.color = Color.white;
+            if (textMat != null) tmp.fontSharedMaterial = textMat;
             labelText = tmp;
         }
     }
