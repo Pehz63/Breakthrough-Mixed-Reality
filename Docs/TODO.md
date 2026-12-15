@@ -4,17 +4,18 @@ Outstanding work for the Breakthrough MR demo. Completed items are marked `[x]` 
 
 ## Open
 
-- [ ] Test v1.1 on the headset: grab, ghost snap, breathing, title line, button widths. Report what looks wrong.
+- [ ] Check on the headset: ray grab, middle-finger touch grab, ghost snap, breathing, title line, button widths. Report what looks wrong.
 - [ ] Test hand pinch input and the real-table environment raycast on the headset.
 - [ ] Do a standalone Quest build (File > Build Profiles > Meta Quest) and confirm it matches Play over Link, including the ghost materials.
 - [ ] Delete the unused class scripts `A2Interaction.cs`, `A3TalkingCube.cs` and `A3TriggerInput.cs` from `Assets/Scripts` in the Unity editor.
 - [ ] Rotate the API key used by the leftover A4 assets (`AIGatewayHelpers.cs`), and remove those assets if they are no longer needed.
-- [ ] Test the direct hand grab (v1.3) on the headset with both a hand and a controller. Tune `controllerGrabOffset` and the reach window in `TryReach` if the grab point feels off.
-- [ ] MRUK table-anchor snap and a board-size adjustment.
+- [ ] Use the tuning panel (v1.5) on the headset to find good values for board size, piece size, touch volume, controller offset and snap. Press Log values and give the line to Claude to bake in as defaults.
+- [ ] Depth occlusion so a real hand in front of the board hides the board. Needs the Environment Depth occlusion shaders on the board materials and a device build.
+- [ ] MRUK table-anchor snap.
 - [ ] Confirm the legal-move dots are readable (they are green, not white) and the black ghost is visible on dark squares. Tune `AssignGhostMaterials` if not.
 - [ ] Create the project `CLAUDE.md` (commit workflow, build and test notes, doc sync rules, project goal). It needs a multiple-choice confirmation of its contents first.
 - [ ] Mirror the project goal and key decisions into `Docs/Memories/` as a portable copy of the auto-memory entries.
-- [ ] Commit the work when the developer asks. Nothing has been committed since v0.7.
+- [ ] Commit the work when the developer asks.
 
 ## Done
 
@@ -32,4 +33,5 @@ Outstanding work for the Breakthrough MR demo. Completed items are marked `[x]` 
 - [x] Breathing pieces for the side to move (v1.0).
 - [x] Grab a piece, translucent ghost at the landing square, snap to the most-hovered square over the last 0.5 s (v1.1).
 - [x] Update `Docs/Plans/demo-1-results.md` to the current state.
+- [x] Tuning panel, debug view, hidden controller models, ray and touch grab split, pointer square highlight (v1.5).
 - [x] Direct hand grab: reach to touch a piece, pinch or squeeze to hold it in the hand (v1.3). The ray grab stays as a fallback.

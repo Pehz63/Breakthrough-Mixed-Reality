@@ -34,15 +34,23 @@ namespace BreakthroughGame
         [Range(1, 5)] public int aiDepth = 3;
         [Tooltip("When no real surface is hit, the board is placed this far below the head.")]
         public float fallbackDrop = 0.5f;
-        [Tooltip("A controller grabs with a point this far in front of its tracked origin. Raise it if the grab point feels too close to you.")]
-        public float controllerGrabOffset = 0.05f;
+
+        [Header("Tuning panel")]
+        [Tooltip("Dark material for the back of the tuning panel.")]
+        public Material panelMat;
+
+        /// <summary>Live-adjustable numbers. Edited from the in-headset panel and saved between runs.</summary>
+        Tuning tuning;
+        TuningPanel panel;
+        GameObject panelRoot;
+        bool panelVisible;
 
         Position pos;
         readonly Stack<Position> history = new Stack<Position>();
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v1.4";
+        const string Version = "v2.1";
         string lastSource = "";
         Vector3 placedPos;
         Quaternion placedRot = Quaternion.identity;
@@ -59,6 +67,11 @@ namespace BreakthroughGame
         readonly Dictionary<Collider, Action> buttons = new Dictionary<Collider, Action>();
         LineRenderer line;
         Transform reticle;
+        Transform tip;
+        readonly List<GameObject> debugVolumes = new List<GameObject>();
+        readonly List<Renderer> controllerRenderers = new List<Renderer>();
+        float nextControllerScan;
+        bool controllersWereHidden;
 
         class Source
         {
@@ -74,7 +87,7 @@ namespace BreakthroughGame
         struct Aim
         {
             public bool valid, down, held, up;
-            /// <summary>Direct grab input: trigger or grip on a controller, pinch on a hand.</summary>
+            /// <summary>Direct grab input: grip on a controller, middle-finger pinch on a hand. The trigger or index pinch is the ray.</summary>
             public bool gDown, gHeld, gUp;
             /// <summary>Where the hand or controller tip is, in world space, when known.</summary>
             public bool hasPoint;
@@ -104,10 +117,9 @@ namespace BreakthroughGame
             public readonly List<Vote> votes = new List<Vote>();
         }
 
-        /// <summary>The ghost and the drop both use the square that got the most hover time in this window, so the flick of releasing cannot change the result.</summary>
-        const float VoteWindow = 0.5f;
-        /// <summary>A held piece snaps to a legal square only when it is within this many square sizes of its center.</summary>
-        const float SnapRadius = 0.85f;
+        // The ghost and the drop both use the square that got the most hover time in tuning.voteWindow, so the flick of
+        // releasing cannot change the result. A held piece snaps to a legal square only when it is within
+        // tuning.snapRadius square sizes of its center.
 
         Grab grab;
         string lockedSource;
@@ -115,6 +127,8 @@ namespace BreakthroughGame
         readonly float[] voteSums = new float[Position.Size * Position.Size + 1];
 
         Transform Head => rig != null ? rig.centerEyeAnchor : (Camera.main != null ? Camera.main.transform : transform);
+
+        void Awake() => tuning = Tuning.Load();
 
         void Start()
         {
@@ -147,8 +161,10 @@ namespace BreakthroughGame
             BuildRayVisuals();
             BuildStatusText();
             BuildButtons();
+            BuildPanel();
 
             NewGame();
+            ApplyTuning();
             PositionBoard(DefaultBoardPoint());
             Debug.Log($"[Breakthrough {Version}] Start: head at {Head.position}, rig at {(rig != null ? rig.transform.position : Vector3.zero)}");
         }
@@ -268,6 +284,13 @@ namespace BreakthroughGame
             }
             if (aim.valid && aim.down)
                 Debug.Log($"[Breakthrough {Version}] Press from {aim.source}, placing={placing}, aim valid={aim.valid}");
+            UpdateExtras(aim);
+            // Buttons and the tuning panel work even while the board is being placed.
+            if (placing && aim.valid && aim.down && TryPressButton(aim.stableRay))
+            {
+                PollAI();
+                return;
+            }
             if (placing)
             {
                 Vector3 point = default;
@@ -323,6 +346,149 @@ namespace BreakthroughGame
                 Debug.LogWarning($"[Breakthrough] Board was moved by something else to {board.transform.position}. Restoring {placedPos}.");
                 board.transform.SetPositionAndRotation(placedPos, placedRot);
             }
+
+            // The panel stands to the right of the board at a fixed world size, tilted toward the player's head.
+            if (panelRoot != null)
+            {
+                float half = board.HalfExtent * board.transform.lossyScale.x;
+                Quaternion tilt = Quaternion.Euler(25f, 0f, 0f);
+                panelRoot.transform.SetPositionAndRotation(
+                    board.transform.TransformPoint(Vector3.zero) + board.transform.rotation * new Vector3(half + 0.27f, 0.17f, 0f),
+                    board.transform.rotation * tilt);
+            }
+
+            UpdateControllerVisibility();
+        }
+
+        // ---------- Feedback that depends on the tuning values ----------
+
+        /// <summary>Pointer square highlight, hand tip dot and debug volumes. Runs every frame.</summary>
+        void UpdateExtras(Aim aim)
+        {
+            int pc = -1, pr = -1;
+            if (!placing && aim.valid && !(grab != null && grab.direct)) board.TryPick(aim.ray, out pc, out pr);
+            board.SetPointerSquare(pc, pr);
+
+            if (tip != null)
+            {
+                bool show = tuning.showTip && aim.valid && aim.hasPoint;
+                tip.gameObject.SetActive(show);
+                if (show) tip.position = aim.point;
+            }
+
+            UpdateDebugVolumes();
+        }
+
+        /// <summary>Draws the touch volume around every piece you could pick up, so the real hitbox is visible.</summary>
+        void UpdateDebugVolumes()
+        {
+            bool on = tuning.debugView && !placing && board.debugMat != null && CanMoveNow();
+            Cell mine = pos.SideToMove == Side.White ? Cell.White : Cell.Black;
+            float sc = board.transform.lossyScale.x;
+            int used = 0;
+            if (on)
+            {
+                for (int c = 0; c < Position.Size; c++)
+                    for (int r = 0; r < Position.Size; r++)
+                    {
+                        if (pos[c, r] != mine || (grab != null && grab.col == c && grab.row == r)) continue;
+                        if (used >= debugVolumes.Count) debugVolumes.Add(MakeDebugVolume());
+                        var v = debugVolumes[used++];
+                        BoardGeometry.SquareCenter(c, r, board.squareSize, out float x, out float z);
+                        float below = tuning.reachBelow / sc, above = tuning.reachAbove / sc, rad = tuning.reachRadius / sc;
+                        v.transform.localPosition = new Vector3(x, (above - below) * 0.5f, z);
+                        v.transform.localScale = new Vector3(rad * 2f, (above + below) * 0.5f, rad * 2f);
+                        v.SetActive(true);
+                    }
+            }
+            for (int i = used; i < debugVolumes.Count; i++) debugVolumes[i].SetActive(false);
+        }
+
+        GameObject MakeDebugVolume()
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            go.name = "Debug Touch Volume";
+            Destroy(go.GetComponent<Collider>());
+            go.transform.SetParent(board.transform, false);
+            var mr = go.GetComponent<MeshRenderer>();
+            mr.sharedMaterial = board.debugMat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            return go;
+        }
+
+        /// <summary>Hides the controller models so passthrough shows through. The small tip dot marks the grab point instead.</summary>
+        void UpdateControllerVisibility()
+        {
+            bool hide = tuning.hideControllers;
+            if (Time.unscaledTime >= nextControllerScan)
+            {
+                nextControllerScan = Time.unscaledTime + 1f;
+                controllerRenderers.Clear();
+                foreach (var helper in FindObjectsByType<OVRControllerHelper>(FindObjectsInactive.Include))
+                    controllerRenderers.AddRange(helper.GetComponentsInChildren<Renderer>(true));
+            }
+            if (!hide && !controllersWereHidden) return;
+            foreach (var r in controllerRenderers)
+                if (r != null) r.enabled = !hide;
+            controllersWereHidden = hide;
+        }
+
+        // ---------- Tuning ----------
+
+        void BuildPanel()
+        {
+            panel = new TuningPanel(tuning, OnTuningChanged, LogTuning, ResetTuning,
+                (col, action) => buttons[col] = action, buttonMat, panelMat != null ? panelMat : board.darkMat, textMat);
+            panel.Build(null);
+            panelRoot = panel.Root.gameObject;
+            panelRoot.SetActive(panelVisible);
+        }
+
+        void OnTuningChanged()
+        {
+            tuning.Save();
+            ApplyTuning();
+        }
+
+        void ResetTuning()
+        {
+            tuning.CopyFrom(new Tuning());
+            OnTuningChanged();
+        }
+
+        void LogTuning()
+        {
+            Debug.Log($"[Breakthrough TUNING] I like these values: {tuning.Describe()} (version {Version})");
+        }
+
+        /// <summary>Pushes the tuning values into the scene. Safe to call any time.</summary>
+        void ApplyTuning()
+        {
+            // The board is scaled as a whole. Squares are 0.05 in its own units, so the scale is the ratio.
+            float scale = tuning.squareSize / board.squareSize;
+            board.transform.localScale = Vector3.one * scale;
+            board.pieceDiameterFraction = Mathf.Clamp(tuning.pieceDiameter, 0.5f, 0.95f);
+
+            // Piece height is set in world meters, so it stays put when the board size changes.
+            float localHeight = tuning.pieceHeight / scale;
+            if (!Mathf.Approximately(localHeight, board.pieceHeight))
+            {
+                CancelGrab();
+                board.pieceHeight = localHeight;
+                board.Rebuild(pos);
+                ClearSelection();
+                UpdateStatus();
+            }
+
+            if (line != null)
+            {
+                line.startWidth = line.endWidth = tuning.rayWidth;
+                line.gameObject.SetActive(tuning.showRay);
+            }
+            if (reticle != null) reticle.localScale = Vector3.one * tuning.reticleSize;
+            if (tip != null) tip.localScale = Vector3.one * tuning.tipSize;
+            panel?.Refresh();
         }
 
         Aim ReadAim()
@@ -343,12 +509,12 @@ namespace BreakthroughGame
                         down = OVRInput.GetDown(OVRInput.Button.PrimaryIndexTrigger, s.controller);
                         held = OVRInput.Get(OVRInput.Button.PrimaryIndexTrigger, s.controller);
                         up = OVRInput.GetUp(OVRInput.Button.PrimaryIndexTrigger, s.controller);
-                        // Either the trigger or the grip squeezes a piece held at the controller tip.
-                        gHeld = held || OVRInput.Get(OVRInput.Button.PrimaryHandTrigger, s.controller);
+                        // The grip (middle finger) picks up a piece at the controller tip. The trigger is the ray.
+                        gHeld = OVRInput.Get(OVRInput.Button.PrimaryHandTrigger, s.controller);
                         gDown = gHeld && !s.prevGrab;
                         gUp = !gHeld && s.prevGrab;
                         s.prevGrab = gHeld;
-                        point = s.anchor.position + s.anchor.forward * controllerGrabOffset;
+                        point = s.anchor.position + s.anchor.forward * tuning.controllerGrabOffset;
                         hasPoint = true;
                     }
                 }
@@ -360,13 +526,16 @@ namespace BreakthroughGame
                     up = avail && !pinch && s.prevPinch;
                     held = pinch;
                     s.prevPinch = pinch;
-                    gDown = down;
-                    gHeld = held;
-                    gUp = up;
+                    // A middle-finger pinch picks up a piece at the pinch point. The index pinch is the ray.
+                    bool middle = avail && s.hand.GetFingerIsPinching(OVRHand.HandFinger.Middle);
+                    gDown = middle && !s.prevGrab;
+                    gUp = avail && !middle && s.prevGrab;
+                    gHeld = middle;
+                    s.prevGrab = middle;
                     if (avail)
                     {
                         ray = new Ray(s.hand.PointerPose.position, s.hand.PointerPose.forward);
-                        hasPoint = TryPinchPoint(s.joints, out point);
+                        hasPoint = TryPinchPoint(s.joints, middle ? Oculus.Interaction.Input.HandJointId.HandMiddleTip : Oculus.Interaction.Input.HandJointId.HandIndexTip, out point);
                     }
                 }
                 if (!avail)
@@ -418,18 +587,18 @@ namespace BreakthroughGame
             return best;
         }
 
-        /// <summary>The point between the thumb tip and index fingertip, where a pinched piece sits.</summary>
-        static bool TryPinchPoint(List<Oculus.Interaction.Input.Hand> hands, out Vector3 point)
+        /// <summary>The point between the thumb tip and the given fingertip, where a pinched piece sits.</summary>
+        static bool TryPinchPoint(List<Oculus.Interaction.Input.Hand> hands, Oculus.Interaction.Input.HandJointId finger, out Vector3 point)
         {
             point = default;
             if (hands == null) return false;
             foreach (var h in hands)
             {
                 if (h == null || !h.IsConnected) continue;
-                if (h.GetJointPose(Oculus.Interaction.Input.HandJointId.HandIndexTip, out Pose index)
+                if (h.GetJointPose(finger, out Pose tipPose)
                     && h.GetJointPose(Oculus.Interaction.Input.HandJointId.HandThumbTip, out Pose thumb))
                 {
-                    point = (index.position + thumb.position) * 0.5f;
+                    point = (tipPose.position + thumb.position) * 0.5f;
                     return true;
                 }
             }
@@ -487,11 +656,7 @@ namespace BreakthroughGame
         /// <param name="source">Which controller or hand pressed. When given, pressing one of your pieces also picks it up.</param>
         void HandlePress(Ray ray, string source = null)
         {
-            if (Physics.Raycast(ray, out RaycastHit hit, 5f) && buttons.TryGetValue(hit.collider, out var action))
-            {
-                action();
-                return;
-            }
+            if (TryPressButton(ray)) return;
             if (gameOver || aiTask != null) return;
             if (aiEnabled && pos.SideToMove == Side.Black) return;
             if (!board.TryPick(ray, out int c, out int r))
@@ -513,6 +678,14 @@ namespace BreakthroughGame
                 return;
             }
             ClearSelection();
+        }
+
+        /// <summary>Runs the button or panel control the ray points at. Returns false when it points at none.</summary>
+        bool TryPressButton(Ray ray)
+        {
+            if (!Physics.Raycast(ray, out RaycastHit hit, 5f) || !buttons.TryGetValue(hit.collider, out var action)) return false;
+            action();
+            return true;
         }
 
         void Select(int c, int r)
@@ -542,7 +715,7 @@ namespace BreakthroughGame
         {
             float size = board.squareSize;
             int best = -1;
-            float bestDist = size * SnapRadius;
+            float bestDist = size * tuning.snapRadius;
             void Consider(int c, int r)
             {
                 BoardGeometry.SquareCenter(c, r, size, out float x, out float z);
@@ -580,11 +753,28 @@ namespace BreakthroughGame
         bool TryReach(Vector3 worldPoint, out int c, out int r)
         {
             c = r = -1;
+            // The touch volume is a cylinder around each piece. The tuning values are world meters, so they are
+            // converted to board units before comparing.
             Vector3 local = board.transform.InverseTransformPoint(worldPoint);
-            if (local.y < -0.03f || local.y > 0.09f) return false;
-            if (!BoardGeometry.TryGetSquare(local.x, local.z, board.squareSize, out c, out r)) return false;
+            float sc = board.transform.lossyScale.x;
+            if (local.y < -tuning.reachBelow / sc || local.y > tuning.reachAbove / sc) return false;
+            float radius = tuning.reachRadius / sc;
             Cell mine = pos.SideToMove == Side.White ? Cell.White : Cell.Black;
-            return pos[c, r] == mine;
+            float best = radius;
+            for (int col = 0; col < Position.Size; col++)
+                for (int row = 0; row < Position.Size; row++)
+                {
+                    if (pos[col, row] != mine) continue;
+                    BoardGeometry.SquareCenter(col, row, board.squareSize, out float x, out float z);
+                    float d = new Vector2(local.x - x, local.z - z).magnitude;
+                    if (d < best)
+                    {
+                        best = d;
+                        c = col;
+                        r = row;
+                    }
+                }
+            return c >= 0;
         }
 
         void UpdateHover(Aim aim)
@@ -621,7 +811,8 @@ namespace BreakthroughGame
         {
             float now = Time.time;
             g.votes.Add(new Vote { time = now, weight = Mathf.Max(Time.deltaTime, 0.001f), square = NearestCandidate(local) });
-            g.votes.RemoveAll(v => now - v.time > VoteWindow);
+            float window = tuning.voteWindow;
+            g.votes.RemoveAll(v => now - v.time > window);
             g.target = WindowedTarget(g.votes);
             if (g.target >= 0 && g.target != g.origin)
             {
@@ -717,6 +908,16 @@ namespace BreakthroughGame
             ret.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             ret.SetActive(false);
             reticle = ret.transform;
+
+            // A small dot at the hand or controller grab point. It stands in for the hidden controller model.
+            var tipGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            tipGo.name = "Grab Tip";
+            Destroy(tipGo.GetComponent<Collider>());
+            tipGo.transform.SetParent(transform, false);
+            tipGo.GetComponent<MeshRenderer>().sharedMaterial = rayMat;
+            tipGo.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            tipGo.SetActive(false);
+            tip = tipGo.transform;
         }
 
         void UpdateRayVisual(Aim aim, Vector3 placePoint, bool hasPlacePoint)
@@ -832,6 +1033,15 @@ namespace BreakthroughGame
                 if (i == 3) aiLabel = labelText;
                 left += width + ButtonGap;
             }
+
+            // A separate button at the near right corner, beyond the board edge, shows or hides the tuning panel.
+            AddButton("Tune", board.HalfExtent + 0.05f, 0.08f, z, TogglePanel, out _);
+        }
+
+        void TogglePanel()
+        {
+            panelVisible = !panelVisible;
+            if (panelRoot != null) panelRoot.SetActive(panelVisible);
         }
 
         void AddButton(string label, float x, float width, float z, Action action, out TextMeshPro labelText)

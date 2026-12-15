@@ -36,6 +36,11 @@ namespace BreakthroughGame
         [Tooltip("Translucent material for the ghost that shows where a held piece will land. Falls back to the piece material.")]
         public Material ghostWhiteMat;
         public Material ghostBlackMat;
+        [Tooltip("Translucent highlight on the square the pointer ray is over.")]
+        public Material pointerMat;
+        [Tooltip("Very translucent material for the debug view of touch volumes.")]
+        public Material debugMat;
+        GameObject pointerTile;
         [Tooltip("How high above the board a held piece floats (meters).")]
         public float holdHeight = 0.035f;
 
@@ -118,6 +123,31 @@ namespace BreakthroughGame
         {
             local.y = Mathf.Max(local.y, pieceHeight * 0.5f);
             heldTarget = local;
+        }
+
+        /// <summary>Highlights the square the pointer ray is over. Pass -1 to hide.</summary>
+        public void SetPointerSquare(int col, int row)
+        {
+            if (col < 0 || row < 0 || pointerMat == null)
+            {
+                if (pointerTile != null) pointerTile.SetActive(false);
+                return;
+            }
+            if (pointerTile == null)
+            {
+                pointerTile = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                pointerTile.name = "Pointer Square";
+                DestroyCollider(pointerTile);
+                pointerTile.transform.SetParent(transform, false);
+                var mr = pointerTile.GetComponent<MeshRenderer>();
+                mr.sharedMaterial = pointerMat;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+            }
+            BoardGeometry.SquareCenter(col, row, squareSize, out float x, out float z);
+            pointerTile.transform.localPosition = new Vector3(x, 0.0004f, z);
+            pointerTile.transform.localScale = new Vector3(squareSize * 0.96f, 0.0006f, squareSize * 0.96f);
+            pointerTile.SetActive(true);
         }
 
         /// <summary>Enlarges the piece on a square to show it can be grabbed. Pass -1 to clear.</summary>

@@ -61,6 +61,8 @@ public static class BreakthroughSceneSetup
     {
         bv.ghostWhiteMat = GhostMat("GhostWhite", new Color(0.95f, 0.95f, 0.92f, 0.55f));
         bv.ghostBlackMat = GhostMat("GhostBlack", new Color(0.30f, 0.30f, 0.34f, 0.65f));
+        bv.pointerMat = GhostMat("PointerSquare", new Color(1f, 0.95f, 0.4f, 0.3f));
+        bv.debugMat = GhostMat("DebugVolume", new Color(0.2f, 1f, 0.4f, 0.18f));
         EditorUtility.SetDirty(bv);
     }
 
@@ -70,6 +72,12 @@ public static class BreakthroughSceneSetup
         var bv = Object.FindAnyObjectByType<BoardView>();
         if (bv == null) { Debug.LogError("No BoardView in the open scene."); return; }
         AssignGhostMaterials(bv);
+        var gc = Object.FindAnyObjectByType<GameController>();
+        if (gc != null)
+        {
+            gc.panelMat = Mat("Panel", "Universal Render Pipeline/Lit", new Color(0.08f, 0.09f, 0.12f));
+            EditorUtility.SetDirty(gc);
+        }
         AssetDatabase.SaveAssets();
         var scene = SceneManager.GetActiveScene();
         EditorSceneManager.MarkSceneDirty(scene);
@@ -120,6 +128,7 @@ public static class BreakthroughSceneSetup
         gc.buttonMat = Mat("Button", lit, new Color(0.15f, 0.35f, 0.6f));
         gc.rayMat = Mat("Ray", unlit, new Color(0.4f, 0.8f, 1f));
         gc.textMat = AssetDatabase.LoadAssetAtPath<Material>("Assets/Materials/Breakthrough/TextB_URP.mat");
+        gc.panelMat = Mat("Panel", lit, new Color(0.08f, 0.09f, 0.12f));
 
         AssetDatabase.SaveAssets();
         EditorSceneManager.MarkSceneDirty(scene);
