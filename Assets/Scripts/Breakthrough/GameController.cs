@@ -50,10 +50,14 @@ namespace BreakthroughGame
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v2.1";
+        const string Version = "v2.2";
         string lastSource = "";
-        Vector3 placedPos;
-        Quaternion placedRot = Quaternion.identity;
+        // The placed pose is stored relative to the headset's tracking space (the real room), not the world. If
+        // anything moves the rig (locomotion, recentering), the board stays put in the room.
+        Vector3 placedLocalPos;
+        Quaternion placedLocalRot = Quaternion.identity;
+        Vector3 lastRigPos;
+        float nextRigLog;
         bool gameOver;
         Side winner;
         int selCol = -1, selRow = -1;
@@ -134,10 +138,10 @@ namespace BreakthroughGame
         {
             // The Interaction SDK rig includes a first-person locomotor with gravity. With no floor collider in the
             // scene it drops the whole rig forever, which carries the player away from the placed board.
-            foreach (var locomotor in FindObjectsByType<Oculus.Interaction.Locomotion.FirstPersonLocomotor>())
-                locomotor.GravityFactor = 0f;
+            DisableLocomotors();
 
             if (rig == null) rig = FindAnyObjectByType<OVRCameraRig>();
+            if (rig != null) lastRigPos = rig.transform.position;
             if (envRaycast == null) envRaycast = FindAnyObjectByType<EnvironmentRaycastManager>();
 
             if (rig != null)
@@ -167,6 +171,48 @@ namespace BreakthroughGame
             ApplyTuning();
             PositionBoard(DefaultBoardPoint());
             Debug.Log($"[Breakthrough {Version}] Start: head at {Head.position}, rig at {(rig != null ? rig.transform.position : Vector3.zero)}");
+        }
+
+        /// <summary>
+        /// This game never walks the player. The locomotor's character capsule follows the head, collides with the
+        /// board and panel, and rewrites the rig height from the capsule's feet. That raised the rig in steps
+        /// (0.5, 0.63, 0.99 m in the logs) and made the board appear to drop. Rechecked every 20 frames because the rig can
+        /// activate or re-enable the locomotor after Start.
+        /// </summary>
+        void DisableLocomotors()
+        {
+            foreach (var locomotor in FindObjectsByType<Oculus.Interaction.Locomotion.FirstPersonLocomotor>(FindObjectsInactive.Include))
+            {
+                locomotor.GravityFactor = 0f;
+                if (locomotor.enabled)
+                {
+                    locomotor.enabled = false;
+                    Debug.Log($"[Breakthrough {Version}] Disabled locomotor on {locomotor.name} (frame {Time.frameCount})");
+                }
+            }
+        }
+
+        Transform TrackingSpace => rig != null ? rig.trackingSpace : null;
+
+        /// <summary>Remembers where the board is relative to the real room.</summary>
+        void RecordPlacement()
+        {
+            Transform space = TrackingSpace;
+            placedLocalPos = space != null ? space.InverseTransformPoint(board.transform.position) : board.transform.position;
+            placedLocalRot = space != null ? Quaternion.Inverse(space.rotation) * board.transform.rotation : board.transform.rotation;
+        }
+
+        /// <summary>Logs when the rig itself moves in the world, so any future drift shows up in the log with its cause nearby.</summary>
+        void LogRigMovement()
+        {
+            if (rig == null) return;
+            Vector3 p = rig.transform.position;
+            if ((p - lastRigPos).sqrMagnitude > 1e-4f && Time.unscaledTime >= nextRigLog)
+            {
+                nextRigLog = Time.unscaledTime + 0.5f;
+                Debug.LogWarning($"[Breakthrough {Version}] RIG MOVED {lastRigPos} -> {p}, head {Head.position}, placing={placing}, grab={(grab != null ? grab.source : "none")}");
+            }
+            lastRigPos = p;
         }
 
         /// <summary>A spot in front of the user and below head height, used until a pointer gives a better one.</summary>
@@ -307,10 +353,9 @@ namespace BreakthroughGame
                     {
                         if (TryPlacementPoint(aim.stableRay, out Vector3 stablePoint)) PositionBoard(stablePoint);
                         placing = false;
-                        placedPos = board.transform.position;
-                        placedRot = board.transform.rotation;
+                        RecordPlacement();
                         UpdateStatus();
-                        Debug.Log($"[Breakthrough] Board placed at {placedPos}, head at {Head.position}, rig at {(rig != null ? rig.transform.position : Vector3.zero)}, real surface: {usingRealSurface}");
+                        Debug.Log($"[Breakthrough] Board placed at {board.transform.position}, head at {Head.position}, rig at {(rig != null ? rig.transform.position : Vector3.zero)}, real surface: {usingRealSurface}");
                     }
                 }
                 else
@@ -339,13 +384,17 @@ namespace BreakthroughGame
         void LateUpdate()
         {
             if (statusText == null || board == null) return;
+            if (Time.frameCount % 20 == 0) DisableLocomotors();
             // Once placed, the board must not move unless the user asks. Log and undo any outside change.
-            if (!placing && ((board.transform.position - placedPos).sqrMagnitude > 1e-4f
-                || Quaternion.Angle(board.transform.rotation, placedRot) > 1f))
+            if (!placing)
             {
-                Debug.LogWarning($"[Breakthrough] Board was moved by something else to {board.transform.position}. Restoring {placedPos}.");
-                board.transform.SetPositionAndRotation(placedPos, placedRot);
+                Transform space = TrackingSpace;
+                Vector3 wantPos = space != null ? space.TransformPoint(placedLocalPos) : placedLocalPos;
+                Quaternion wantRot = space != null ? space.rotation * placedLocalRot : placedLocalRot;
+                if ((board.transform.position - wantPos).sqrMagnitude > 1e-6f || Quaternion.Angle(board.transform.rotation, wantRot) > 0.1f)
+                    board.transform.SetPositionAndRotation(wantPos, wantRot);
             }
+            LogRigMovement();
 
             // The panel stands to the right of the board at a fixed world size, tilted toward the player's head.
             if (panelRoot != null)
@@ -650,6 +699,7 @@ namespace BreakthroughGame
         public void PressAt(Ray ray)
         {
             placing = false;
+            RecordPlacement();
             HandlePress(ray);
         }
 
