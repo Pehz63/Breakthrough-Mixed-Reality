@@ -32,6 +32,19 @@ namespace BreakthroughGame
         bool tilesBuilt;
         Side breathing = Side.None;
 
+        [Header("Grabbing")]
+        [Tooltip("Translucent material for the ghost that shows where a held piece will land. Falls back to the piece material.")]
+        public Material ghostWhiteMat;
+        public Material ghostBlackMat;
+        [Tooltip("How high above the board a held piece floats (meters).")]
+        public float holdHeight = 0.035f;
+
+        GameObject held;
+        Vector3 heldTarget;
+        bool heldDirect;
+        GameObject ghost;
+        GameObject hover;
+
         [Header("Turn indicator")]
         [Tooltip("Seconds for one full grow-and-shrink cycle of the side to move.")]
         public float breathPeriod = 2.4f;
@@ -57,8 +70,99 @@ namespace BreakthroughGame
                     Cell cell = pieceCells[c, r];
                     bool active = (cell == Cell.White && breathing == Side.White) || (cell == Cell.Black && breathing == Side.Black);
                     float k = active ? 1f + breathAmount * wave : 1f;
+                    if (p == hover) k *= 1.18f;
                     p.transform.localScale = new Vector3(d * k, pieceHeight * 0.5f * k, d * k);
                 }
+
+            if (held != null)
+            {
+                // Ease toward the target so hand jitter does not shake the piece.
+                // A piece in the hand tracks it closely. A piece on a ray eases in more.
+                float follow = 1f - Mathf.Exp(-(heldDirect ? 40f : 25f) * Time.deltaTime);
+                held.transform.localPosition = Vector3.Lerp(held.transform.localPosition, heldTarget, follow);
+            }
+        }
+
+        // ---------- Holding a piece ----------
+
+        /// <summary>
+        /// Intersects a world ray with the board surface and returns the point in board space. The held piece floats
+        /// above this point, so it stays under the pointer reticle. Using the raised plane instead would shift it
+        /// toward the user by about a square at a typical pointing angle.
+        /// </summary>
+        public bool TryHoldPoint(Ray worldRay, out Vector3 local)
+        {
+            local = default;
+            var plane = new Plane(transform.up, transform.position);
+            if (!plane.Raycast(worldRay, out float t) || t > 10f) return false;
+            local = transform.InverseTransformPoint(worldRay.GetPoint(t));
+            return true;
+        }
+
+        /// <summary>
+        /// Starts lifting the piece on a square. Returns false when the square is empty.
+        /// A direct hold follows a hand and keeps whatever height it is given. A ray hold floats at holdHeight.
+        /// </summary>
+        public bool BeginHold(int col, int row, bool direct = false)
+        {
+            held = pieces[col, row];
+            if (held == null) return false;
+            heldDirect = direct;
+            heldTarget = held.transform.localPosition;
+            if (!direct) heldTarget.y = holdHeight;
+            return true;
+        }
+
+        /// <summary>Sets the exact board-space position of a piece held in the hand. It never sinks into the board.</summary>
+        public void MoveHoldLocal(Vector3 local)
+        {
+            local.y = Mathf.Max(local.y, pieceHeight * 0.5f);
+            heldTarget = local;
+        }
+
+        /// <summary>Enlarges the piece on a square to show it can be grabbed. Pass -1 to clear.</summary>
+        public void SetHover(int col, int row)
+        {
+            hover = col >= 0 && row >= 0 ? pieces[col, row] : null;
+        }
+
+        /// <summary>Sets where the held piece floats, in board space. Height is fixed.</summary>
+        public void MoveHold(Vector3 local) => heldTarget = new Vector3(local.x, holdHeight, local.z);
+
+        /// <summary>Puts the held piece back on its square without moving it in the game.</summary>
+        public void ReturnHeld(int col, int row)
+        {
+            HideGhost();
+            if (held == null) return;
+            StartCoroutine(Slide(held.transform, PieceLocalPosition(col, row), 0f));
+            held = null;
+        }
+
+        /// <summary>Shows a translucent copy of the held piece on the square it would land on.</summary>
+        public void ShowGhost(int col, int row, Cell cell, bool capture)
+        {
+            if (ghost == null)
+            {
+                ghost = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                ghost.name = "Ghost";
+                DestroyCollider(ghost);
+                ghost.transform.SetParent(transform, false);
+                var gr = ghost.GetComponent<MeshRenderer>();
+                gr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                gr.receiveShadows = false;
+            }
+            float d = squareSize * pieceDiameterFraction;
+            // A slightly taller body keeps the ghost from fighting the captured piece it covers.
+            ghost.transform.localScale = new Vector3(d, pieceHeight * 0.5f * 1.15f, d);
+            ghost.transform.localPosition = PieceLocalPosition(col, row) + new Vector3(0f, capture ? 0.004f : 0.001f, 0f);
+            var mat = cell == Cell.White ? (ghostWhiteMat != null ? ghostWhiteMat : whiteMat) : (ghostBlackMat != null ? ghostBlackMat : blackMat);
+            ghost.GetComponent<MeshRenderer>().sharedMaterial = mat;
+            ghost.SetActive(true);
+        }
+
+        public void HideGhost()
+        {
+            if (ghost != null) ghost.SetActive(false);
         }
 
         void BuildTiles()
@@ -118,6 +222,9 @@ namespace BreakthroughGame
         {
             BuildTiles();
             StopAllCoroutines();
+            held = null;
+            hover = null;
+            HideGhost();
             ClearMarkers();
             for (int c = 0; c < Position.Size; c++)
                 for (int r = 0; r < Position.Size; r++)
@@ -140,14 +247,17 @@ namespace BreakthroughGame
             pieceCells[m.Dx, m.Dy] = pieceCells[m.Sx, m.Sy];
             pieces[m.Sx, m.Sy] = null;
             pieceCells[m.Sx, m.Sy] = Cell.Empty;
-            if (moving != null) StartCoroutine(Slide(moving.transform, PieceLocalPosition(m.Dx, m.Dy)));
+            // A piece dropped from the hand already floats, so it settles without the hop.
+            float hop = moving == held ? 0f : squareSize * 0.6f;
+            if (moving == held) held = null;
+            HideGhost();
+            if (moving != null) StartCoroutine(Slide(moving.transform, PieceLocalPosition(m.Dx, m.Dy), hop));
         }
 
-        IEnumerator Slide(Transform piece, Vector3 target)
+        IEnumerator Slide(Transform piece, Vector3 target, float lift)
         {
             Vector3 start = piece.localPosition;
             const float duration = 0.25f;
-            float lift = squareSize * 0.6f;
             for (float t = 0f; t < duration; t += Time.deltaTime)
             {
                 if (piece == null) yield break;

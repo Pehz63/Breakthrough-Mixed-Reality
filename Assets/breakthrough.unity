@@ -1703,6 +1703,11 @@ MonoBehaviour:
   selectMat: {fileID: 2100000, guid: 56636155c30701445938c29d1df74ec7, type: 2}
   legalMat: {fileID: 2100000, guid: 7c3ef3532873dad42b606e9a77be0ab0, type: 2}
   captureMat: {fileID: 2100000, guid: c8c9fc812f56835478ea3595c6cc4345, type: 2}
+  ghostWhiteMat: {fileID: 2100000, guid: 48c5b69328626844f9fc8ed51cdde04f, type: 2}
+  ghostBlackMat: {fileID: 2100000, guid: 32e88385b39bca645a8fe7d180531ae7, type: 2}
+  holdHeight: 0.035
+  breathPeriod: 2.4
+  breathAmount: 0.08
 --- !u!4 &1384207829
 Transform:
   m_ObjectHideFlags: 0

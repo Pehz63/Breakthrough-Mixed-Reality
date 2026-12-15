@@ -34,13 +34,15 @@ namespace BreakthroughGame
         [Range(1, 5)] public int aiDepth = 3;
         [Tooltip("When no real surface is hit, the board is placed this far below the head.")]
         public float fallbackDrop = 0.5f;
+        [Tooltip("A controller grabs with a point this far in front of its tracked origin. Raise it if the grab point feels too close to you.")]
+        public float controllerGrabOffset = 0.05f;
 
         Position pos;
         readonly Stack<Position> history = new Stack<Position>();
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v1.0";
+        const string Version = "v1.4";
         string lastSource = "";
         Vector3 placedPos;
         Quaternion placedRot = Quaternion.identity;
@@ -63,17 +65,54 @@ namespace BreakthroughGame
             public OVRInput.Controller controller;
             public Transform anchor;
             public OVRHand hand;
-            public bool prevPinch;
+            public List<Oculus.Interaction.Input.Hand> joints;
+            public bool prevPinch, prevGrab;
             public readonly Queue<Ray> history = new Queue<Ray>();
         }
         readonly List<Source> sources = new List<Source>();
 
         struct Aim
         {
-            public bool valid, down;
+            public bool valid, down, held, up;
+            /// <summary>Direct grab input: trigger or grip on a controller, pinch on a hand.</summary>
+            public bool gDown, gHeld, gUp;
+            /// <summary>Where the hand or controller tip is, in world space, when known.</summary>
+            public bool hasPoint;
+            public Vector3 point;
             public Ray ray, stableRay;
             public string source;
         }
+
+        // ---------- Grab state ----------
+
+        /// <summary>One frame's best guess of which square the held piece is over, with how long that frame lasted.</summary>
+        struct Vote
+        {
+            public float time, weight;
+            public int square;
+        }
+
+        class Grab
+        {
+            /// <summary>True when the piece is held in the hand. False when it is dragged along a pointer ray.</summary>
+            public bool direct;
+            /// <summary>Piece position minus hand position in board space when picked up, so the piece does not jump.</summary>
+            public Vector3 offset;
+            public int col, row, origin;
+            public string source;
+            public int target = -1;
+            public readonly List<Vote> votes = new List<Vote>();
+        }
+
+        /// <summary>The ghost and the drop both use the square that got the most hover time in this window, so the flick of releasing cannot change the result.</summary>
+        const float VoteWindow = 0.5f;
+        /// <summary>A held piece snaps to a legal square only when it is within this many square sizes of its center.</summary>
+        const float SnapRadius = 0.85f;
+
+        Grab grab;
+        string lockedSource;
+        List<Move> selDests;
+        readonly float[] voteSums = new float[Position.Size * Position.Size + 1];
 
         Transform Head => rig != null ? rig.centerEyeAnchor : (Camera.main != null ? Camera.main.transform : transform);
 
@@ -91,12 +130,17 @@ namespace BreakthroughGame
             {
                 sources.Add(new Source { controller = OVRInput.Controller.RTouch, anchor = rig.rightControllerAnchor });
                 sources.Add(new Source { controller = OVRInput.Controller.LTouch, anchor = rig.leftControllerAnchor });
+                // Interaction SDK hands give the joint positions that a direct grab needs.
+                var jointsRight = new List<Oculus.Interaction.Input.Hand>();
+                var jointsLeft = new List<Oculus.Interaction.Input.Hand>();
+                foreach (var ih in FindObjectsByType<Oculus.Interaction.Input.Hand>())
+                    (ih.Handedness == Oculus.Interaction.Input.Handedness.Right ? jointsRight : jointsLeft).Add(ih);
                 bool haveRight = false, haveLeft = false;
                 foreach (var h in FindObjectsByType<OVRHand>())
                 {
                     var side = h.GetHand();
-                    if (side == OVRPlugin.Hand.HandRight && !haveRight) { sources.Add(new Source { hand = h }); haveRight = true; }
-                    else if (side == OVRPlugin.Hand.HandLeft && !haveLeft) { sources.Add(new Source { hand = h }); haveLeft = true; }
+                    if (side == OVRPlugin.Hand.HandRight && !haveRight) { sources.Add(new Source { hand = h, joints = jointsRight }); haveRight = true; }
+                    else if (side == OVRPlugin.Hand.HandLeft && !haveLeft) { sources.Add(new Source { hand = h, joints = jointsLeft }); haveLeft = true; }
                 }
             }
 
@@ -105,20 +149,27 @@ namespace BreakthroughGame
             BuildButtons();
 
             NewGame();
-            // Start the board in front of the user until they place it.
+            PositionBoard(DefaultBoardPoint());
+            Debug.Log($"[Breakthrough {Version}] Start: head at {Head.position}, rig at {(rig != null ? rig.transform.position : Vector3.zero)}");
+        }
+
+        /// <summary>A spot in front of the user and below head height, used until a pointer gives a better one.</summary>
+        Vector3 DefaultBoardPoint()
+        {
             Vector3 fwd = Head.forward;
             fwd.y = 0f;
             if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
             fwd.Normalize();
             Vector3 p = Head.position + fwd * 0.6f;
             p.y = Head.position.y - fallbackDrop;
-            PositionBoard(p);
+            return p;
         }
 
         // ---------- Game flow ----------
 
         void NewGame()
         {
+            CancelGrab();
             version++;
             aiTask = null;
             pos = Position.Start();
@@ -134,6 +185,7 @@ namespace BreakthroughGame
         void Undo()
         {
             if (aiTask != null || history.Count == 0) return;
+            CancelGrab();
             version++;
             pos = history.Pop();
             if (aiEnabled)
@@ -155,6 +207,8 @@ namespace BreakthroughGame
 
         void BeginPlacing()
         {
+            CancelGrab();
+            board.SetHover(-1, -1);
             placing = true;
             ClearSelection();
             UpdateStatus();
@@ -236,12 +290,25 @@ namespace BreakthroughGame
                         Debug.Log($"[Breakthrough] Board placed at {placedPos}, head at {Head.position}, rig at {(rig != null ? rig.transform.position : Vector3.zero)}, real surface: {usingRealSurface}");
                     }
                 }
-                else UpdateRayVisual(aim, default, false);
+                else
+                {
+                    // With no pointer yet (tracking is often not ready on the first frames), keep the board in front of
+                    // the head so it is never left at the spot computed before tracking started.
+                    if (!aim.valid) PositionBoard(DefaultBoardPoint());
+                    UpdateRayVisual(aim, default, false);
+                }
             }
             else
             {
-                UpdateRayVisual(aim, default, false);
-                if (aim.valid && aim.down) HandlePress(aim.stableRay);
+                // The ray is hidden while a piece sits in the hand.
+                UpdateRayVisual(grab != null && grab.direct ? default : aim, default, false);
+                if (grab != null) UpdateGrab(aim);
+                else
+                {
+                    UpdateHover(aim);
+                    if (aim.valid && aim.gDown && TryBeginDirectGrab(aim)) { }
+                    else if (aim.valid && aim.down) HandlePress(aim.stableRay, aim.source);
+                }
             }
             PollAI();
         }
@@ -263,7 +330,9 @@ namespace BreakthroughGame
             Aim best = default;
             foreach (var s in sources)
             {
-                bool avail, down = false;
+                bool avail, down = false, held = false, up = false;
+                bool gDown = false, gHeld = false, gUp = false, hasPoint = false;
+                Vector3 point = default;
                 Ray ray = default;
                 if (s.hand == null)
                 {
@@ -272,6 +341,15 @@ namespace BreakthroughGame
                     {
                         ray = new Ray(s.anchor.position, s.anchor.forward);
                         down = OVRInput.GetDown(OVRInput.Button.PrimaryIndexTrigger, s.controller);
+                        held = OVRInput.Get(OVRInput.Button.PrimaryIndexTrigger, s.controller);
+                        up = OVRInput.GetUp(OVRInput.Button.PrimaryIndexTrigger, s.controller);
+                        // Either the trigger or the grip squeezes a piece held at the controller tip.
+                        gHeld = held || OVRInput.Get(OVRInput.Button.PrimaryHandTrigger, s.controller);
+                        gDown = gHeld && !s.prevGrab;
+                        gUp = !gHeld && s.prevGrab;
+                        s.prevGrab = gHeld;
+                        point = s.anchor.position + s.anchor.forward * controllerGrabOffset;
+                        hasPoint = true;
                     }
                 }
                 else
@@ -279,35 +357,58 @@ namespace BreakthroughGame
                     avail = s.hand.IsTracked && s.hand.IsPointerPoseValid && s.hand.PointerPose != null;
                     bool pinch = avail && s.hand.GetFingerIsPinching(OVRHand.HandFinger.Index);
                     down = pinch && !s.prevPinch;
+                    up = avail && !pinch && s.prevPinch;
+                    held = pinch;
                     s.prevPinch = pinch;
-                    if (avail) ray = new Ray(s.hand.PointerPose.position, s.hand.PointerPose.forward);
+                    gDown = down;
+                    gHeld = held;
+                    gUp = up;
+                    if (avail)
+                    {
+                        ray = new Ray(s.hand.PointerPose.position, s.hand.PointerPose.forward);
+                        hasPoint = TryPinchPoint(s.joints, out point);
+                    }
                 }
                 if (!avail)
                 {
                     s.history.Clear();
+                    s.prevGrab = false;
                     continue;
                 }
                 // A press nudges the pointer, so presses use the pose from a few frames earlier.
                 s.history.Enqueue(ray);
                 if (s.history.Count > 8) s.history.Dequeue();
-                if (!best.valid || (down && !best.down))
+                string key = s.hand == null ? s.controller.ToString() : "Hand " + s.hand.GetHand();
+                // While a piece is held, only the controller or hand that picked it up is listened to.
+                if (lockedSource != null && key != lockedSource) continue;
+                if (!best.valid || ((down || gDown) && !(best.down || best.gDown)))
                     best = new Aim
                     {
                         valid = true,
                         down = down,
+                        held = held,
+                        up = up,
+                        gDown = gDown,
+                        gHeld = gHeld,
+                        gUp = gUp,
+                        hasPoint = hasPoint,
+                        point = point,
                         ray = ray,
                         stableRay = s.history.Peek(),
-                        source = s.hand == null ? s.controller.ToString() : "Hand " + s.hand.GetHand()
+                        source = key
                     };
             }
 #if ENABLE_INPUT_SYSTEM
-            if (!best.valid && Application.isEditor && Mouse.current != null && Camera.main != null)
+            if (!best.valid && (lockedSource == null || lockedSource == "Mouse")
+                && Application.isEditor && Mouse.current != null && Camera.main != null)
             {
                 var mouseRay = Camera.main.ScreenPointToRay(Mouse.current.position.ReadValue());
                 best = new Aim
                 {
                     valid = true,
                     down = Mouse.current.leftButton.wasPressedThisFrame,
+                    held = Mouse.current.leftButton.isPressed,
+                    up = Mouse.current.leftButton.wasReleasedThisFrame,
                     ray = mouseRay,
                     stableRay = mouseRay,
                     source = "Mouse"
@@ -315,6 +416,24 @@ namespace BreakthroughGame
             }
 #endif
             return best;
+        }
+
+        /// <summary>The point between the thumb tip and index fingertip, where a pinched piece sits.</summary>
+        static bool TryPinchPoint(List<Oculus.Interaction.Input.Hand> hands, out Vector3 point)
+        {
+            point = default;
+            if (hands == null) return false;
+            foreach (var h in hands)
+            {
+                if (h == null || !h.IsConnected) continue;
+                if (h.GetJointPose(Oculus.Interaction.Input.HandJointId.HandIndexTip, out Pose index)
+                    && h.GetJointPose(Oculus.Interaction.Input.HandJointId.HandThumbTip, out Pose thumb))
+                {
+                    point = (index.position + thumb.position) * 0.5f;
+                    return true;
+                }
+            }
+            return false;
         }
 
         bool TryPlacementPoint(Ray ray, out Vector3 point)
@@ -365,7 +484,8 @@ namespace BreakthroughGame
             HandlePress(ray);
         }
 
-        void HandlePress(Ray ray)
+        /// <param name="source">Which controller or hand pressed. When given, pressing one of your pieces also picks it up.</param>
+        void HandlePress(Ray ray, string source = null)
         {
             if (Physics.Raycast(ray, out RaycastHit hit, 5f) && buttons.TryGetValue(hit.collider, out var action))
             {
@@ -384,6 +504,7 @@ namespace BreakthroughGame
             if (pos[c, r] == mine)
             {
                 Select(c, r);
+                if (source != null) BeginGrab(c, r, source);
                 return;
             }
             if (selCol >= 0 && r == selRow + dir && Rules.IsLegal(pos, selCol, selRow, c))
@@ -402,11 +523,173 @@ namespace BreakthroughGame
             var dests = new List<Move>();
             for (int dx = c - 1; dx <= c + 1; dx++)
                 if (Rules.IsLegal(pos, c, r, dx)) dests.Add(new Move(c, r, dx, r + dir));
+            selDests = dests;
             board.ShowSelection(c, r, dests, pos);
+        }
+
+        // ---------- Grabbing ----------
+
+        void BeginGrab(int c, int r, string source)
+        {
+            if (!board.BeginHold(c, r)) return;
+            grab = new Grab { col = c, row = r, origin = c * Position.Size + r, source = source };
+            lockedSource = source;
+            Debug.Log($"[Breakthrough {Version}] Grab {(char)('a' + c)}{r + 1} with {source}");
+        }
+
+        /// <summary>The square, encoded as col * size + row, that the held point is closest to among the origin and legal destinations. -1 if none is close enough.</summary>
+        int NearestCandidate(Vector3 local)
+        {
+            float size = board.squareSize;
+            int best = -1;
+            float bestDist = size * SnapRadius;
+            void Consider(int c, int r)
+            {
+                BoardGeometry.SquareCenter(c, r, size, out float x, out float z);
+                float d = new Vector2(local.x - x, local.z - z).magnitude;
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = c * Position.Size + r;
+                }
+            }
+            Consider(grab.col, grab.row);
+            if (selDests != null)
+                foreach (var m in selDests) Consider(m.Dx, m.Dy);
+            return best;
+        }
+
+        /// <summary>Square with the most hover time in the window. Ties go to the one hovered most recently.</summary>
+        int WindowedTarget(List<Vote> votes)
+        {
+            Array.Clear(voteSums, 0, voteSums.Length);
+            float max = 0f;
+            foreach (var v in votes)
+            {
+                float s = voteSums[v.square + 1] += v.weight;
+                if (s > max) max = s;
+            }
+            for (int i = votes.Count - 1; i >= 0; i--)
+                if (voteSums[votes[i].square + 1] >= max - 1e-6f) return votes[i].square;
+            return -1;
+        }
+
+        bool CanMoveNow() => !gameOver && aiTask == null && !(aiEnabled && pos.SideToMove == Side.Black);
+
+        /// <summary>The own piece that a hand or controller tip at a world point is touching, if any.</summary>
+        bool TryReach(Vector3 worldPoint, out int c, out int r)
+        {
+            c = r = -1;
+            Vector3 local = board.transform.InverseTransformPoint(worldPoint);
+            if (local.y < -0.03f || local.y > 0.09f) return false;
+            if (!BoardGeometry.TryGetSquare(local.x, local.z, board.squareSize, out c, out r)) return false;
+            Cell mine = pos.SideToMove == Side.White ? Cell.White : Cell.Black;
+            return pos[c, r] == mine;
+        }
+
+        void UpdateHover(Aim aim)
+        {
+            if (aim.valid && aim.hasPoint && CanMoveNow() && TryReach(aim.point, out int c, out int r)) board.SetHover(c, r);
+            else board.SetHover(-1, -1);
+        }
+
+        /// <summary>Picks up the piece the hand or controller is touching. Returns false when nothing is in reach.</summary>
+        bool TryBeginDirectGrab(Aim aim)
+        {
+            if (!aim.hasPoint || !CanMoveNow() || !TryReach(aim.point, out int c, out int r)) return false;
+            Select(c, r);
+            if (!board.BeginHold(c, r, true)) return false;
+            board.SetHover(-1, -1);
+            Vector3 local = board.transform.InverseTransformPoint(aim.point);
+            BoardGeometry.SquareCenter(c, r, board.squareSize, out float x, out float z);
+            grab = new Grab
+            {
+                col = c,
+                row = r,
+                origin = c * Position.Size + r,
+                source = aim.source,
+                direct = true,
+                offset = new Vector3(x, board.pieceHeight * 0.5f, z) - local
+            };
+            lockedSource = aim.source;
+            Debug.Log($"[Breakthrough {Version}] Hand grab {(char)('a' + c)}{r + 1} with {aim.source}");
+            return true;
+        }
+
+        /// <summary>Records which square the held piece is over this frame and updates the ghost from the windowed result.</summary>
+        void SampleGrab(Grab g, Vector3 local)
+        {
+            float now = Time.time;
+            g.votes.Add(new Vote { time = now, weight = Mathf.Max(Time.deltaTime, 0.001f), square = NearestCandidate(local) });
+            g.votes.RemoveAll(v => now - v.time > VoteWindow);
+            g.target = WindowedTarget(g.votes);
+            if (g.target >= 0 && g.target != g.origin)
+            {
+                int tc = g.target / Position.Size, tr = g.target % Position.Size;
+                Cell mine = pos.SideToMove == Side.White ? Cell.White : Cell.Black;
+                board.ShowGhost(tc, tr, mine, pos[tc, tr] != Cell.Empty);
+            }
+            else board.HideGhost();
+        }
+
+        void UpdateGrab(Aim aim)
+        {
+            var g = grab;
+            if (g.direct)
+            {
+                bool gone = !aim.valid || !aim.hasPoint;
+                bool released = !gone && (aim.gUp || !aim.gHeld);
+                // The release frame is not sampled, since opening the fingers is when the hand moves the most.
+                if (!gone && !released)
+                {
+                    Vector3 held = board.transform.InverseTransformPoint(aim.point) + g.offset;
+                    board.MoveHoldLocal(held);
+                    SampleGrab(g, held);
+                }
+                if (gone || released) EndGrab(gone);
+                return;
+            }
+
+            bool lost = !aim.valid;
+            // The release frame is not sampled, since letting go is when the pointer moves the most.
+            if (!lost && !aim.up && board.TryHoldPoint(aim.ray, out Vector3 local))
+            {
+                board.MoveHold(local);
+                SampleGrab(g, local);
+            }
+            if (aim.up || lost) EndGrab(lost);
+        }
+
+        void EndGrab(bool cancel)
+        {
+            var g = grab;
+            grab = null;
+            lockedSource = null;
+            int t = cancel ? -1 : g.target;
+            if (t >= 0 && t != g.origin)
+            {
+                var m = new Move(g.col, g.row, t / Position.Size, t % Position.Size);
+                Debug.Log($"[Breakthrough {Version}] Drop {(char)('a' + m.Sx)}{m.Sy + 1} -> {(char)('a' + m.Dx)}{m.Dy + 1}");
+                PlayMove(m);
+            }
+            else
+            {
+                // Dropped on its own square or away from every legal square: it goes home and stays selected.
+                board.ReturnHeld(g.col, g.row);
+            }
+        }
+
+        void CancelGrab()
+        {
+            if (grab == null) return;
+            board.ReturnHeld(grab.col, grab.row);
+            grab = null;
+            lockedSource = null;
         }
 
         void ClearSelection()
         {
+            selDests = null;
             selCol = selRow = -1;
             if (board != null) board.ClearMarkers();
         }

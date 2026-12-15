@@ -39,6 +39,44 @@ public static class BreakthroughSceneSetup
         return m;
     }
 
+    /// <summary>A translucent unlit material. Keywords are set here so the transparent variant ships in builds.</summary>
+    static Material GhostMat(string name, Color c)
+    {
+        var m = Mat(name, "Universal Render Pipeline/Unlit", c);
+        m.SetFloat("_Surface", 1f);
+        m.SetFloat("_Blend", 0f);
+        m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        m.SetFloat("_SrcBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
+        m.SetFloat("_DstBlendAlpha", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        m.SetFloat("_ZWrite", 0f);
+        m.SetOverrideTag("RenderType", "Transparent");
+        m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+        EditorUtility.SetDirty(m);
+        return m;
+    }
+
+    static void AssignGhostMaterials(BoardView bv)
+    {
+        bv.ghostWhiteMat = GhostMat("GhostWhite", new Color(0.95f, 0.95f, 0.92f, 0.55f));
+        bv.ghostBlackMat = GhostMat("GhostBlack", new Color(0.30f, 0.30f, 0.34f, 0.65f));
+        EditorUtility.SetDirty(bv);
+    }
+
+    [MenuItem("Breakthrough/Assign Ghost Materials")]
+    public static void AssignGhostMaterialsToScene()
+    {
+        var bv = Object.FindAnyObjectByType<BoardView>();
+        if (bv == null) { Debug.LogError("No BoardView in the open scene."); return; }
+        AssignGhostMaterials(bv);
+        AssetDatabase.SaveAssets();
+        var scene = SceneManager.GetActiveScene();
+        EditorSceneManager.MarkSceneDirty(scene);
+        EditorSceneManager.SaveScene(scene);
+        Debug.Log("Ghost materials assigned and scene saved.");
+    }
+
     [MenuItem("Breakthrough/Setup Scene")]
     public static void Setup()
     {
@@ -68,6 +106,7 @@ public static class BreakthroughSceneSetup
         bv.selectMat = Mat("MarkSelect", unlit, new Color(1f, 0.9f, 0.2f));
         bv.legalMat = Mat("MarkLegal", unlit, new Color(0.2f, 0.9f, 0.3f));
         bv.captureMat = Mat("MarkCapture", unlit, new Color(0.95f, 0.2f, 0.2f));
+        AssignGhostMaterials(bv);
 
         var depthGo = new GameObject("Environment Depth");
         depthGo.AddComponent<EnvironmentDepthManager>();
