@@ -62,6 +62,11 @@ namespace BreakthroughGame
         [Tooltip("Material for the other recommended moves.")]
         public Material arrowAltMat;
         readonly List<GameObject> arrows = new List<GameObject>();
+        GameObject premoveArrow;
+        static readonly Color PremoveColor = new Color(0.75f, 0.3f, 1f, 0.9f);
+
+        /// <summary>How long a moved piece takes to slide to its square.</summary>
+        public const float SlideSeconds = 0.25f;
 
         public float HalfExtent => Position.Size * squareSize * 0.5f;
 
@@ -294,11 +299,10 @@ namespace BreakthroughGame
         IEnumerator Slide(Transform piece, Vector3 target, float lift)
         {
             Vector3 start = piece.localPosition;
-            const float duration = 0.25f;
-            for (float t = 0f; t < duration; t += Time.deltaTime)
+            for (float t = 0f; t < SlideSeconds; t += Time.deltaTime)
             {
                 if (piece == null) yield break;
-                float k = t / duration;
+                float k = t / SlideSeconds;
                 k = k * k * (3f - 2f * k);
                 Vector3 p = Vector3.Lerp(start, target, k);
                 p.y += Mathf.Sin(k * Mathf.PI) * lift;
@@ -316,30 +320,53 @@ namespace BreakthroughGame
             {
                 if (i >= arrows.Count) arrows.Add(MakeArrow());
                 var go = arrows[i];
-                var m = moves[i];
-                Vector3 from = PieceLocalPosition(m.Sx, m.Sy), to = PieceLocalPosition(m.Dx, m.Dy);
-                Vector3 dir = (to - from).normalized;
-                var side = new Vector3(dir.z, 0f, -dir.x);
-                float k = i == 0 ? 1f : 0.65f;
-                Vector3 tail = from + dir * squareSize * 0.1f, tip = to + dir * squareSize * 0.2f;
-                Vector3 neck = tip - dir * squareSize * 0.38f * k;
-                Vector3 shaft = side * squareSize * 0.09f * k, head = side * squareSize * 0.24f * k;
                 // Lower ranks sit slightly lower, so the best arrow is on top where they cross.
-                float lift = pieceHeight * 0.6f + 0.008f - i * 0.0006f;
-                var up = new Vector3(0f, lift, 0f);
-                var mesh = go.GetComponent<MeshFilter>().sharedMesh;
-                mesh.Clear();
-                mesh.vertices = new[]
-                {
-                    tail - shaft + up, neck - shaft + up, neck + shaft + up, tail + shaft + up,
-                    neck - head + up, tip + up, neck + head + up,
-                };
-                mesh.triangles = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6 };
-                mesh.RecalculateNormals();
-                mesh.RecalculateBounds();
+                ShapeArrow(go, moves[i], i == 0 ? 1f : 0.65f, pieceHeight * 0.6f + 0.008f - i * 0.0006f);
                 go.GetComponent<MeshRenderer>().sharedMaterial = i == 0 || arrowAltMat == null ? arrowMat : arrowAltMat;
                 go.SetActive(true);
             }
+        }
+
+        /// <summary>Draws the move that is queued to play after the computer's reply.</summary>
+        public void ShowPremove(Move m)
+        {
+            if (premoveArrow == null)
+            {
+                premoveArrow = MakeArrow();
+                premoveArrow.name = "Premove Arrow";
+                var mat = new Material(arrowMat);
+                mat.SetColor("_BaseColor", PremoveColor);
+                premoveArrow.GetComponent<MeshRenderer>().sharedMaterial = mat;
+            }
+            ShapeArrow(premoveArrow, m, 1.2f, pieceHeight * 0.6f + 0.009f);
+            premoveArrow.SetActive(true);
+        }
+
+        public void HidePremove()
+        {
+            if (premoveArrow != null) premoveArrow.SetActive(false);
+        }
+
+        /// <param name="k">Width relative to a normal arrow.</param>
+        void ShapeArrow(GameObject go, Move m, float k, float lift)
+        {
+            Vector3 from = PieceLocalPosition(m.Sx, m.Sy), to = PieceLocalPosition(m.Dx, m.Dy);
+            Vector3 dir = (to - from).normalized;
+            var side = new Vector3(dir.z, 0f, -dir.x);
+            Vector3 tail = from + dir * squareSize * 0.1f, tip = to + dir * squareSize * 0.2f;
+            Vector3 neck = tip - dir * squareSize * 0.38f * k;
+            Vector3 shaft = side * squareSize * 0.09f * k, head = side * squareSize * 0.24f * k;
+            var up = new Vector3(0f, lift, 0f);
+            var mesh = go.GetComponent<MeshFilter>().sharedMesh;
+            mesh.Clear();
+            mesh.vertices = new[]
+            {
+                tail - shaft + up, neck - shaft + up, neck + shaft + up, tail + shaft + up,
+                neck - head + up, tip + up, neck + head + up,
+            };
+            mesh.triangles = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6 };
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
         }
 
         public void HideArrows()

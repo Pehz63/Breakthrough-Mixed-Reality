@@ -46,6 +46,18 @@ namespace BreakthroughGame
         public bool hideControllers = true;
         public bool debugView = false;
 
+        // Buzz (controller vibration)
+        /// <summary>Vibration strength from 0 to 1, scaled up or down per event.</summary>
+        public float buzzStrength = 0.6f;
+        /// <summary>Length of a move's vibration in seconds. Other events scale from it.</summary>
+        public float buzzLength = 0.05f;
+        /// <summary>Which events vibrate, one bit per Buzz.</summary>
+        public int buzzOn = 1 << (int)Buzz.Move | 1 << (int)Buzz.Capture | 1 << (int)Buzz.GameOver
+                          | 1 << (int)Buzz.Aim | 1 << (int)Buzz.Refused | 1 << (int)Buzz.Premove;
+
+        public bool Buzzes(Buzz kind) => (buzzOn & 1 << (int)kind) != 0;
+        public void ToggleBuzz(Buzz kind) => buzzOn ^= 1 << (int)kind;
+
         public static Tuning Load()
         {
             try
@@ -90,11 +102,13 @@ namespace BreakthroughGame
         {
             string F(float v) => v.ToString("0.####", CultureInfo.InvariantCulture);
             string B(bool v) => v ? "1" : "0";
+            var buzzes = string.Join("+", Array.FindAll((Buzz[])Enum.GetValues(typeof(Buzz)), Buzzes));
             return $"squareSize={F(squareSize)} pieceDiameter={F(pieceDiameter)} pieceHeight={F(pieceHeight)} "
                  + $"reachRadius={F(reachRadius)} reachBelow={F(reachBelow)} reachAbove={F(reachAbove)} "
                  + $"controllerGrabOffset={F(controllerGrabOffset)} snapRadius={F(snapRadius)} voteWindow={F(voteWindow)} "
                  + $"showRay={B(showRay)} rayWidth={F(rayWidth)} reticleSize={F(reticleSize)} "
-                 + $"showTip={B(showTip)} tipSize={F(tipSize)} hideControllers={B(hideControllers)} debugView={B(debugView)}";
+                 + $"showTip={B(showTip)} tipSize={F(tipSize)} hideControllers={B(hideControllers)} debugView={B(debugView)} "
+                 + $"buzzStrength={F(buzzStrength)} buzzLength={F(buzzLength)} buzzOn={buzzes}";
         }
     }
 }

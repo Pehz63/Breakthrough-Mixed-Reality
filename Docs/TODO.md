@@ -33,3 +33,7 @@ Outstanding work for the Breakthrough MR demo. Completed items are marked `[x]` 
 - [x] AI menu with on/off and strength settings (v2.3).
 - [x] Move list with chess notation for wins, scrolling and hiding, clocks at the far edge, panels that face the player, and panel toggles in the board buttons (v2.4).
 - [x] Pieces are solid to the pointer ray, and one press window covers every press, grab and drop (v2.5).
+- [x] Click a move in the move list to go back to before it was played (v2.6).
+- [x] Thumbstick flick to move the piece being pointed at (v2.6).
+- [x] Premove while the computer is to move (v2.6).
+- [x] Controller vibration for game events, adjustable in the tuning panel (v2.6).

@@ -223,5 +223,58 @@ namespace BreakthroughGame.Tests
                 for (int i = 0; i < 20; i++)
                     Assert.AreEqual(7, SimpleAI.Choose(p, s, rng).Dy, s.ToString());
         }
+
+        [Test]
+        public void FlickGoesTheWayTheStickPointsForTheViewer()
+        {
+            // Viewer on White's side (negative Z), then on Black's, then to the left of the board.
+            QuickMove.StickToBoard(1f, 0f, 0f, -0.5f, out float x, out float z);
+            Assert.AreEqual((1f, 0f), (x, z));
+            QuickMove.StickToBoard(0f, 1f, 0.1f, -0.5f, out x, out z);
+            Assert.AreEqual((0f, 1f), (x, z));
+            QuickMove.StickToBoard(1f, 0f, 0f, 0.5f, out x, out z);
+            Assert.AreEqual((-1f, 0f), (x, z));
+            QuickMove.StickToBoard(1f, 0f, -0.5f, 0f, out x, out z);
+            Assert.AreEqual((0f, -1f), (x, z));
+        }
+
+        [Test]
+        public void FlickNamesOneOfThreeColumnsOrNothing()
+        {
+            void Expect(float x, float z, Side mover, int want)
+            {
+                Assert.IsTrue(QuickMove.TryColumnStep(x, z, mover, out int step), $"{x},{z}");
+                Assert.AreEqual(want, step, $"{x},{z}");
+            }
+            Expect(0f, 1f, Side.White, 0);
+            Expect(0.3f, 0.95f, Side.White, 0);
+            Expect(0.7f, 0.7f, Side.White, 1);
+            Expect(-1f, 0f, Side.White, -1);
+            // Black moves toward negative Z, and a positive X is still a higher column.
+            Expect(0f, -1f, Side.Black, 0);
+            Expect(0.7f, -0.7f, Side.Black, 1);
+            Assert.IsFalse(QuickMove.TryColumnStep(0f, -1f, Side.White, out _));
+            Assert.IsFalse(QuickMove.TryColumnStep(0f, 1f, Side.Black, out _));
+        }
+
+        [Test]
+        public void PremoveAllowsWhatTheReplyCouldMakeLegal()
+        {
+            var p = new Position();
+            p[3, 2] = Cell.White;
+            p[4, 3] = Cell.White;
+            p[3, 3] = Cell.Black;
+            p.SideToMove = Side.Black;
+            // Straight into an enemy that may move away, a diagonal onto an own piece to take back, and an empty diagonal.
+            Assert.IsTrue(QuickMove.CanPremove(p, new Move(3, 2, 3, 3), Side.White));
+            Assert.IsTrue(QuickMove.CanPremove(p, new Move(3, 2, 4, 3), Side.White));
+            Assert.IsTrue(QuickMove.CanPremove(p, new Move(3, 2, 2, 3), Side.White));
+            // Off the board, two columns over, or not an own piece.
+            Assert.IsFalse(QuickMove.CanPremove(p, new Move(3, 2, 5, 3), Side.White));
+            Assert.IsFalse(QuickMove.CanPremove(p, new Move(3, 3, 3, 4), Side.White));
+            // Straight onto an own piece can never become legal in one reply.
+            p[3, 3] = Cell.White;
+            Assert.IsFalse(QuickMove.CanPremove(p, new Move(3, 2, 3, 3), Side.White));
+        }
     }
 }

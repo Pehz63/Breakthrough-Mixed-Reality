@@ -18,22 +18,34 @@ namespace BreakthroughGame
             public bool isBool;
         }
 
-        const int Rows = 6;
+        const int Rows = 7;
+        const int BuzzPage = 3;
+        static readonly (Buzz kind, string label)[] Events =
+        {
+            (Buzz.Move, "Move"), (Buzz.Capture, "Capture"), (Buzz.GameOver, "Game end"), (Buzz.Aim, "On a piece"),
+            (Buzz.Refused, "Refused"), (Buzz.Premove, "Premove"), (Buzz.Grab, "Pick up"), (Buzz.Snap, "Drag snap"),
+            (Buzz.Button, "Buttons"),
+        };
         readonly Tuning t;
         readonly Action changed, logValues, resetAll, close;
-        readonly string[] pageNames = { "Board", "Touch", "View" };
+        readonly Action<Buzz> preview;
+        readonly string[] pageNames = { "Board", "Touch", "View", "Buzz" };
         readonly List<Dial>[] pages;
         readonly TextMeshPro[] labelTexts = new TextMeshPro[Rows];
         readonly TextMeshPro[] valueTexts = new TextMeshPro[Rows];
         readonly GameObject[] rowObjects = new GameObject[Rows];
-        readonly PanelButton[] tabButtons = new PanelButton[3];
+        readonly PanelButton[] tabButtons = new PanelButton[4];
+        /// <summary>The on and off switches of the Buzz page, below its dials.</summary>
+        readonly PanelButton[] eventButtons = new PanelButton[Events.Length];
+        GameObject eventRoot;
         int page;
 
         public TuningPanel(Tuning tuning, Action onChanged, Action onLogValues, Action onReset, Action onClose,
-            Action<Collider, Action> register, PanelStyle style)
+            Action<Buzz> onPreview, Action<Collider, Action> register, PanelStyle style)
             : base(register, style)
         {
             close = onClose;
+            preview = onPreview;
             t = tuning;
             changed = onChanged;
             logValues = onLogValues;
@@ -65,6 +77,11 @@ namespace BreakthroughGame
                     new Dial { name = "Hide ctrl", isBool = true, get = () => t.hideControllers ? 1f : 0f, set = v => t.hideControllers = v > 0.5f, step = 1f, min = 0f, max = 1f },
                     new Dial { name = "Debug view", isBool = true, get = () => t.debugView ? 1f : 0f, set = v => t.debugView = v > 0.5f, step = 1f, min = 0f, max = 1f },
                 },
+                new List<Dial>
+                {
+                    new Dial { name = "Strength", format = "0.0", get = () => t.buzzStrength, set = v => t.buzzStrength = v, step = 0.1f, min = 0.1f, max = 1f },
+                    new Dial { name = "Length", format = "0.00 s", get = () => t.buzzLength, set = v => t.buzzLength = v, step = 0.01f, min = 0.02f, max = 0.2f },
+                },
             };
         }
 
@@ -72,16 +89,26 @@ namespace BreakthroughGame
         {
             CreateRoot("Tuning Panel");
 
-            // Layout, top to bottom: title, tabs, six dial rows, presets, actions.
+            // Layout, top to bottom: title, tabs, seven dial rows, presets, actions.
             const float width = 0.42f;
             float y = 0f;
             AddTitle("Tuning", y, width, () => close());
 
             y -= RowHeight;
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < tabButtons.Length; i++)
             {
                 int p = i;
-                tabButtons[i] = AddButton(new Vector3((i - 1) * 0.13f, y, 0f), 0.12f, pageNames[i], () => { page = p; Refresh(); });
+                tabButtons[i] = AddButton(new Vector3((i - 1.5f) * 0.1f, y, 0f), 0.094f, pageNames[i], () => { page = p; Refresh(); });
+            }
+
+            eventRoot = new GameObject("Events");
+            eventRoot.transform.SetParent(Root, false);
+            for (int i = 0; i < Events.Length; i++)
+            {
+                Buzz kind = Events[i].kind;
+                // Two to a row, starting under the two dials.
+                var at = new Vector3(i % 2 == 0 ? -0.097f : 0.097f, y - RowHeight * (3 + i / 2), 0f);
+                eventButtons[i] = AddButton(at, 0.188f, Events[i].label, () => { t.ToggleBuzz(kind); Changed(); preview(kind); }, eventRoot.transform);
             }
 
             for (int row = 0; row < Rows; row++)
@@ -123,6 +150,8 @@ namespace BreakthroughGame
             if (!d.isBool) v = Mathf.Round(v / d.step) * d.step;
             d.set(Mathf.Clamp(v, d.min, d.max));
             Changed();
+            // Feel the new strength or length straight away.
+            if (page == BuzzPage) preview(Buzz.Move);
         }
 
         void Changed()
@@ -135,6 +164,9 @@ namespace BreakthroughGame
         {
             for (int i = 0; i < tabButtons.Length; i++)
                 tabButtons[i].Show(i == page);
+            eventRoot.SetActive(page == BuzzPage);
+            for (int i = 0; i < Events.Length; i++)
+                eventButtons[i].Show(t.Buzzes(Events[i].kind));
             var list = pages[page];
             for (int row = 0; row < Rows; row++)
             {
