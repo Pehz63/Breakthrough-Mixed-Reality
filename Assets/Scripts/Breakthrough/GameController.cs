@@ -42,17 +42,25 @@ namespace BreakthroughGame
         Tuning tuning;
         TuningPanel tuningPanel;
 
-        /// <summary>AI, hint and timer choices, set from the menus and saved between runs.</summary>
+        /// <summary>AI, hint, timer and move list choices, set from the menus and saved between runs.</summary>
         Options options;
         AiMenu aiMenu;
-        ScorePanel scorePanel;
+        MovesPanel movesPanel;
+        ClockBar clockBar;
+        PanelStyle style;
+        /// <summary>The status text and clocks at the far edge of the board, turned to face the player.</summary>
+        Transform header;
+        bool headerOriented;
+        PanelButton undoButton, moveBoardButton, aiButton, movesButton, timerButton, tuneButton;
+        bool draggingMoves;
+        float nextScroll;
 
         Position pos;
         readonly Stack<Position> history = new Stack<Position>();
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v2.3";
+        const string Version = "v2.4";
         string lastSource = "";
         // The placed pose is stored relative to the headset's tracking space (the real room), not the world. If
         // anything moves the rig (locomotion, recentering), the board stays put in the room.
@@ -177,6 +185,7 @@ namespace BreakthroughGame
             }
 
             BuildRayVisuals();
+            style = new PanelStyle(buttonMat, panelMat != null ? panelMat : board.darkMat, textMat);
             BuildStatusText();
             BuildButtons();
             BuildPanels();
@@ -318,6 +327,13 @@ namespace BreakthroughGame
             RefreshScore();
         }
 
+        void ToggleMoves()
+        {
+            options.moveList = !options.moveList;
+            options.Save();
+            movesPanel.Visible = options.moveList;
+        }
+
         void CancelAI()
         {
             if (aiTask == null) return;
@@ -337,8 +353,9 @@ namespace BreakthroughGame
         void PlayMove(Move m)
         {
             history.Push(pos.Clone());
-            moveLog.Add(m, Rules.IsCapture(pos, m));
+            bool capture = Rules.IsCapture(pos, m);
             Side w = Rules.Apply(pos, m);
+            moveLog.Add(m, capture, w != Side.None);
             positionId++;
             board.ApplyMove(m);
             ClearSelection();
@@ -392,10 +409,11 @@ namespace BreakthroughGame
 
         void RefreshScore()
         {
-            if (scorePanel == null) return;
+            if (movesPanel == null) return;
             shownSeconds = (int)(whiteTime + blackTime);
-            scorePanel.ShowClocks(options.timer, whiteTime, blackTime, gameOver ? Side.None : pos.SideToMove);
-            scorePanel.ShowMoves(moveLog);
+            clockBar.Visible = options.timer;
+            clockBar.Show(whiteTime, blackTime, gameOver ? Side.None : pos.SideToMove);
+            movesPanel.Show(moveLog);
         }
 
         /// <summary>Rewrites this game's text file after every change, so a crash loses nothing.</summary>
@@ -411,10 +429,10 @@ namespace BreakthroughGame
                     Debug.Log($"[Breakthrough {Version}] Recording this game to {gameFile}");
                 }
                 string black = options.aiEnabled ? "computer (" + options.strength + ")" : "player";
-                string result = gameOver ? (winner == Side.White ? "White wins" : "Black wins") : "unfinished";
+                string result = !gameOver ? "unfinished" : moveLog.Result + (winner == Side.White ? " (White wins)" : " (Black wins)");
                 File.WriteAllText(gameFile,
                     $"Breakthrough {Version}\nWhite: player\nBlack: {black}\nResult: {result}\n"
-                    + $"Time: White {ScorePanel.Clock(whiteTime)}, Black {ScorePanel.Clock(blackTime)}\n\n"
+                    + $"Time: White {ClockBar.Clock(whiteTime)}, Black {ClockBar.Clock(blackTime)}\n\n"
                     + moveLog.Format() + "\n");
             }
             catch (Exception e)
@@ -467,7 +485,7 @@ namespace BreakthroughGame
                 Debug.Log($"[Breakthrough {Version}] Press from {aim.source}, placing={placing}, aim valid={aim.valid}");
             UpdateExtras(aim);
             // Buttons and the tuning panel work even while the board is being placed.
-            if (placing && aim.valid && aim.down && TryPressButton(aim.stableRay))
+            if (placing && aim.valid && aim.down && TryPressButton(aim.stableRay, false))
             {
                 PollAI();
                 return;
@@ -505,17 +523,55 @@ namespace BreakthroughGame
             {
                 // The ray is hidden while a piece sits in the hand.
                 UpdateRayVisual(grab != null && grab.direct ? default : aim, default, false);
-                if (grab != null) UpdateGrab(aim);
+                if (draggingMoves) UpdateMovesDrag(aim);
+                else if (grab != null) UpdateGrab(aim);
                 else
                 {
                     UpdateHover(aim);
                     if (aim.valid && aim.gDown && TryBeginDirectGrab(aim)) { }
-                    else if (aim.valid && aim.down) HandlePress(aim.stableRay, aim.source);
+                    else if (aim.valid && aim.down)
+                    {
+                        if (movesPanel.TryBeginDrag(aim.ray))
+                        {
+                            draggingMoves = true;
+                            lockedSource = aim.source;
+                        }
+                        else HandlePress(aim.stableRay, aim.source);
+                    }
                 }
             }
             PollAI();
             UpdateClocks();
             UpdateHints();
+            UpdateThumbstickScroll();
+        }
+
+        void UpdateMovesDrag(Aim aim)
+        {
+            if (aim.valid && aim.held)
+            {
+                movesPanel.Drag(aim.ray);
+                return;
+            }
+            draggingMoves = false;
+            lockedSource = null;
+        }
+
+        /// <summary>Either thumbstick scrolls the move list: one line, then repeating while held.</summary>
+        void UpdateThumbstickScroll()
+        {
+            if (rig == null || !movesPanel.Visible) return;
+            int dir = 0;
+            if (OVRInput.Get(OVRInput.Button.PrimaryThumbstickUp) || OVRInput.Get(OVRInput.Button.SecondaryThumbstickUp)) dir = 1;
+            else if (OVRInput.Get(OVRInput.Button.PrimaryThumbstickDown) || OVRInput.Get(OVRInput.Button.SecondaryThumbstickDown)) dir = -1;
+            if (dir == 0)
+            {
+                nextScroll = 0f;
+                return;
+            }
+            if (Time.unscaledTime < nextScroll) return;
+            movesPanel.Scroll(dir);
+            nextScroll = Time.unscaledTime + (nextScroll == 0f ? 0.35f : 0.08f);
         }
 
         void LateUpdate()
@@ -533,11 +589,14 @@ namespace BreakthroughGame
             }
             LogRigMovement();
 
-            // Menus stand to the right of the board and the score panel to the left.
+            // Menus stand to the right of the board and the move list to the left, all facing the player.
             float half = board.HalfExtent * board.transform.lossyScale.x;
-            PlacePanel(tuningPanel, half + 0.27f);
-            PlacePanel(aiMenu, half + 0.27f);
-            PlacePanel(scorePanel, -(half + 0.14f));
+            PlacePanel(tuningPanel, half + 0.25f);
+            PlacePanel(aiMenu, half + 0.22f);
+            PlacePanel(movesPanel, -(half + 0.16f));
+            header.rotation = FloatingPanel.FaceViewer(header.rotation, header.position, Head.position, !headerOriented);
+            headerOriented = true;
+            UpdateButtons();
 
             UpdateControllerVisibility();
         }
@@ -549,6 +608,8 @@ namespace BreakthroughGame
         {
             int pc = -1, pr = -1;
             if (!placing && aim.valid && !(grab != null && grab.direct)) board.TryPick(aim.ray, out pc, out pr);
+            // Nothing on the board is pointed at while the ray is stopped by a button or panel.
+            if (pc >= 0 && Physics.Raycast(aim.ray, out RaycastHit ui, 5f) && buttons.ContainsKey(ui.collider)) pc = pr = -1;
             board.SetPointerSquare(pc, pr);
 
             if (tip != null)
@@ -621,24 +682,25 @@ namespace BreakthroughGame
         void BuildPanels()
         {
             Action<Collider, Action> register = (col, action) => buttons[col] = action;
-            Material plate = panelMat != null ? panelMat : board.darkMat;
-            tuningPanel = new TuningPanel(tuning, OnTuningChanged, LogTuning, ResetTuning, register, buttonMat, plate, textMat);
+            tuningPanel = new TuningPanel(tuning, OnTuningChanged, LogTuning, ResetTuning, ShowTuningPanel, register, style);
             tuningPanel.Build();
             tuningPanel.Visible = false;
-            aiMenu = new AiMenu(options, ToggleAI, SetStrength, SetArrows, register, buttonMat, plate, textMat);
+            aiMenu = new AiMenu(options, ToggleAI, SetStrength, SetArrows, ShowAiMenu, register, style);
             aiMenu.Build();
             aiMenu.Visible = false;
-            scorePanel = new ScorePanel(ToggleTimer, register, buttonMat, plate, textMat);
-            scorePanel.Build();
+            movesPanel = new MovesPanel(ToggleMoves, register, style);
+            movesPanel.Build();
+            movesPanel.Visible = options.moveList;
+            clockBar = new ClockBar(register, style);
+            clockBar.Build(header, new Vector3(0f, -0.046f, 0f));
         }
 
-        /// <summary>Stands a panel beside the board at a fixed world size, tilted toward the player's head.</summary>
+        /// <summary>Stands a panel beside the board at a fixed world size, facing the player's head.</summary>
         void PlacePanel(FloatingPanel p, float x)
         {
             if (p == null || p.Root == null) return;
-            p.Root.SetPositionAndRotation(
-                board.transform.position + board.transform.rotation * new Vector3(x, 0.17f, 0f),
-                board.transform.rotation * Quaternion.Euler(25f, 0f, 0f));
+            Vector3 offset = new Vector3(x, p.Height * 0.5f + 0.02f, 0f);
+            p.Place(board.transform.position + board.transform.rotation * offset, Head.position);
         }
 
         // Both menus use the same spot, so opening one closes the other.
@@ -890,10 +952,14 @@ namespace BreakthroughGame
             ClearSelection();
         }
 
-        /// <summary>Runs the button or panel control the ray points at. Returns false when it points at none.</summary>
-        bool TryPressButton(Ray ray)
+        /// <summary>
+        /// Runs the button or panel control the ray points at. Returns false when it points at none. A blank part of a
+        /// panel has no action but still takes the press, unless <paramref name="panelsBlock"/> is false.
+        /// </summary>
+        bool TryPressButton(Ray ray, bool panelsBlock = true)
         {
             if (!Physics.Raycast(ray, out RaycastHit hit, 5f) || !buttons.TryGetValue(hit.collider, out var action)) return false;
+            if (action == null) return panelsBlock;
             action();
             return true;
         }
@@ -1167,12 +1233,13 @@ namespace BreakthroughGame
 
         void BuildStatusText()
         {
-            // A plain child of the board, so it is placed by the same transform as the tiles and pieces.
-            // Its front faces the White side, where the player stands.
+            // The header is a child of the board, so it moves and scales with it. The clock bar joins it later.
+            header = new GameObject("Header").transform;
+            header.SetParent(board.transform, false);
+            header.localPosition = new Vector3(0f, 0.095f, board.HalfExtent + 0.035f);
             var go = new GameObject("Status");
-            go.transform.SetParent(board.transform, false);
-            go.transform.localPosition = new Vector3(0f, 0.1f, board.HalfExtent + 0.03f);
-            go.transform.localRotation = Quaternion.identity;
+            go.transform.SetParent(header, false);
+            go.transform.localPosition = new Vector3(0f, 0.022f, 0f);
             statusText = go.AddComponent<TextMeshPro>();
             statusText.alignment = TextAlignmentOptions.Center;
             statusText.enableAutoSizing = true;
@@ -1208,15 +1275,30 @@ namespace BreakthroughGame
         const float ButtonPadding = 0.024f;
 
         /// <summary>
-        /// Four buttons spanning the full board width, outer edges flush with the board corners.
-        /// Each width is proportional to its measured label width, so long labels get more room.
+        /// Two rows along the near edge: game actions first, then the things that can be shown or hidden.
+        /// A lit button means its panel or feature is on.
         /// </summary>
         void BuildButtons()
         {
             float z = -(board.HalfExtent + 0.045f);
-            string[] labels = { "New Game", "Undo", "Move Board", "AI Menu" };
-            Action[] actions = { NewGame, Undo, BeginPlacing, ShowAiMenu };
+            var actions = AddButtonRow(z, new[] { "New Game", "Undo", "Move Board" }, new Action[] { NewGame, Undo, BeginPlacing });
+            undoButton = actions[1];
+            moveBoardButton = actions[2];
+            // Left to right matches where things open: the move list on the left, the two menus on the right.
+            var views = AddButtonRow(z - 0.043f, new[] { "Moves", "Timer", "Tune", "AI Menu" },
+                new Action[] { ToggleMoves, ToggleTimer, ShowTuningPanel, ShowAiMenu });
+            movesButton = views[0];
+            timerButton = views[1];
+            tuneButton = views[2];
+            aiButton = views[3];
+        }
 
+        /// <summary>
+        /// Buttons spanning the full board width, outer edges flush with the board corners. Each width is proportional
+        /// to its measured label width, so long labels get more room.
+        /// </summary>
+        PanelButton[] AddButtonRow(float z, string[] labels, Action[] actions)
+        {
             var probeGo = new GameObject("Label Probe");
             var probe = probeGo.AddComponent<TextMeshPro>();
             probe.fontSize = ButtonFontSize;
@@ -1234,18 +1316,17 @@ namespace BreakthroughGame
             float usable = board.HalfExtent * 2f - ButtonGap * (labels.Length - 1);
             float scale = usable / sum;
             float left = -board.HalfExtent;
+            var made = new PanelButton[labels.Length];
             for (int i = 0; i < labels.Length; i++)
             {
                 float width = want[i] * scale;
-                AddButton(labels[i], left + width * 0.5f, width, z, actions[i]);
+                made[i] = AddButton(labels[i], left + width * 0.5f, width, z, actions[i]);
                 left += width + ButtonGap;
             }
-
-            // A separate button at the near right corner, beyond the board edge, shows or hides the tuning panel.
-            AddButton("Tune", board.HalfExtent + 0.05f, 0.08f, z, ShowTuningPanel);
+            return made;
         }
 
-        void AddButton(string label, float x, float width, float z, Action action)
+        PanelButton AddButton(string label, float x, float width, float z, Action action)
         {
             // The root stays at unit scale so the label is not distorted. The cube child is the visual and the collider.
             var root = new GameObject("Button " + label);
@@ -1258,7 +1339,6 @@ namespace BreakthroughGame
             b.transform.localPosition = new Vector3(0f, 0.0075f, 0f);
             b.transform.localScale = new Vector3(width, 0.015f, 0.035f);
             var mr = b.GetComponent<MeshRenderer>();
-            mr.sharedMaterial = buttonMat;
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             buttons[b.GetComponent<Collider>()] = action;
 
@@ -1276,6 +1356,18 @@ namespace BreakthroughGame
             tmp.rectTransform.sizeDelta = new Vector2(width, 0.03f);
             tmp.color = Color.white;
             if (textMat != null) tmp.fontSharedMaterial = textMat;
+            return new PanelButton(style, mr, tmp);
+        }
+
+        /// <summary>Keeps the lit and dimmed states of the board buttons true to what is on screen.</summary>
+        void UpdateButtons()
+        {
+            undoButton.Show(false, history.Count > 0);
+            moveBoardButton.Show(placing);
+            aiButton.Show(aiMenu.Visible);
+            movesButton.Show(movesPanel.Visible);
+            timerButton.Show(options.timer);
+            tuneButton.Show(tuningPanel.Visible);
         }
     }
 }

@@ -12,70 +12,75 @@ namespace BreakthroughGame
         static readonly int[] ArrowCounts = { 0, 1, 3 };
 
         readonly Options options;
-        readonly Action toggleOpponent;
+        readonly Action toggleOpponent, close;
         readonly Action<AiStrength> setStrength;
         readonly Action<int> setArrows;
-        TextMeshPro opponentText;
-        readonly TextMeshPro[] strengthTexts = new TextMeshPro[3];
-        readonly TextMeshPro[] arrowTexts = new TextMeshPro[3];
+        PanelButton opponentButton;
+        readonly PanelButton[] strengthButtons = new PanelButton[3];
+        readonly PanelButton[] arrowButtons = new PanelButton[3];
 
         public AiMenu(Options options, Action toggleOpponent, Action<AiStrength> setStrength, Action<int> setArrows,
-            Action<Collider, Action> register, Material button, Material plate, Material text)
-            : base(register, button, plate, text)
+            Action close, Action<Collider, Action> register, PanelStyle style)
+            : base(register, style)
         {
             this.options = options;
             this.toggleOpponent = toggleOpponent;
             this.setStrength = setStrength;
             this.setArrows = setArrows;
+            this.close = close;
         }
 
         public void Build()
         {
             CreateRoot("AI Menu");
-            const float width = 0.42f;
-            float y = 0.2f;
-            float top = y;
+            const float width = 0.37f;
+            float y = 0f;
 
-            Label("<b>AI</b>", y, TextAlignmentOptions.Midline);
-
-            y -= RowHeight;
-            Label("Computer plays Black", y, TextAlignmentOptions.MidlineLeft);
-            opponentText = AddButton(new Vector3(0.13f, y, 0f), 0.12f, "On", () => { toggleOpponent(); Refresh(); });
+            AddTitle("Computer opponent", y, width, () => close());
 
             y -= RowHeight;
-            Label("Strength", y, TextAlignmentOptions.MidlineLeft);
+            Label("Plays Black", y);
+            opponentButton = AddButton(new Vector3(0.116f, y, 0f), 0.108f, "On", () => { toggleOpponent(); Refresh(); });
+
+            y -= RowHeight;
+            Label("Strength", y).color = Faint;
             y -= RowHeight;
             for (int i = 0; i < 3; i++)
             {
                 var s = (AiStrength)i;
-                strengthTexts[i] = AddButton(new Vector3((i - 1) * 0.13f, y, 0f), 0.12f, StrengthNames[i],
+                strengthButtons[i] = AddButton(new Vector3((i - 1) * 0.116f, y, 0f), 0.108f, StrengthNames[i],
                     () => { setStrength(s); Refresh(); });
             }
 
             y -= RowHeight;
-            Label("Move arrows", y, TextAlignmentOptions.MidlineLeft);
+            Label("Move arrows", y).color = Faint;
             y -= RowHeight;
             for (int i = 0; i < 3; i++)
             {
                 int n = ArrowCounts[i];
-                arrowTexts[i] = AddButton(new Vector3((i - 1) * 0.13f, y, 0f), 0.12f, ArrowNames[i],
+                arrowButtons[i] = AddButton(new Vector3((i - 1) * 0.116f, y, 0f), 0.108f, ArrowNames[i],
                     () => { setArrows(n); Refresh(); });
             }
 
-            AddPlate(width, top, y);
+            AddPlate(width, 0f, y);
             Refresh();
         }
 
-        void Label(string text, float y, TextAlignmentOptions align) =>
-            AddText(Root, new Vector3(0f, y, -0.005f), new Vector2(0.38f, 0.036f), align).text = text;
+        TextMeshPro Label(string text, float y)
+        {
+            var t = AddText(Root, new Vector3(0f, y, -0.005f), new Vector2(0.34f, 0.036f), TextAlignmentOptions.Left);
+            t.text = text;
+            return t;
+        }
 
         public void Refresh()
         {
-            opponentText.text = options.aiEnabled ? "On" : "Off";
+            opponentButton.Text = options.aiEnabled ? "On" : "Off";
+            opponentButton.Show(options.aiEnabled);
             for (int i = 0; i < 3; i++)
             {
-                strengthTexts[i].text = Mark(StrengthNames[i], (int)options.strength == i);
-                arrowTexts[i].text = Mark(ArrowNames[i], options.arrows == ArrowCounts[i]);
+                strengthButtons[i].Show((int)options.strength == i);
+                arrowButtons[i].Show(options.arrows == ArrowCounts[i]);
             }
         }
     }

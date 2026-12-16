@@ -14,6 +14,7 @@ namespace BreakthroughGame
         /// <summary>How many recommended moves to draw as arrows. 0 turns them off.</summary>
         public int arrows;
         public bool timer = true;
+        public bool moveList = true;
 
         public static Options Load()
         {

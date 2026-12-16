@@ -6,11 +6,6 @@ Outstanding work for the Breakthrough MR demo. Completed items are marked `[x]` 
 
 - [ ] Delete the unused class scripts `A2Interaction.cs`, `A3TalkingCube.cs` and `A3TriggerInput.cs` from `Assets/Scripts` in the Unity editor.
 - [ ] Depth occlusion so a real hand in front of the board hides the board. Needs the Environment Depth occlusion shaders on the board materials and a device build.
-- [ ] MRUK table-anchor snap.
-- [ ] Move recommendation arrows.
-- [ ] Timer.
-- [ ] Record move history.
-- [ ] AI strength settings.
 
 ## Done
 
@@ -32,3 +27,8 @@ Outstanding work for the Breakthrough MR demo. Completed items are marked `[x]` 
 - [x] Use the tuning panel (v1.5) on the headset to find good values for board size, piece size, touch volume, controller offset and snap. Press Log values and give the line to Claude to bake in as defaults.
 - [x] Direct hand grab: reach to touch a piece, pinch or squeeze to hold it in the hand (v1.3). The ray grab stays as a fallback.
 - [x] Board drift fix: disable the ISDK first-person locomotor and anchor the board to the tracking space (v2.2, awaiting headset confirmation).
+- [x] Move recommendation arrows (v2.3).
+- [x] Per-side timer that can be turned off (v2.3).
+- [x] Record move history, on a panel and in a file per game (v2.3).
+- [x] AI menu with on/off and strength settings (v2.3).
+- [x] Move list with chess notation for wins, scrolling and hiding, clocks at the far edge, panels that face the player, and panel toggles in the board buttons (v2.4).

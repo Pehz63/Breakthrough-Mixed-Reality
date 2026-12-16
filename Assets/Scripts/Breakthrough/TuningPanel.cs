@@ -20,19 +20,20 @@ namespace BreakthroughGame
 
         const int Rows = 6;
         readonly Tuning t;
-        readonly Action changed, logValues, resetAll;
+        readonly Action changed, logValues, resetAll, close;
         readonly string[] pageNames = { "Board", "Touch", "View" };
         readonly List<Dial>[] pages;
         readonly TextMeshPro[] labelTexts = new TextMeshPro[Rows];
         readonly TextMeshPro[] valueTexts = new TextMeshPro[Rows];
         readonly GameObject[] rowObjects = new GameObject[Rows];
-        readonly TextMeshPro[] tabTexts = new TextMeshPro[3];
+        readonly PanelButton[] tabButtons = new PanelButton[3];
         int page;
 
-        public TuningPanel(Tuning tuning, Action onChanged, Action onLogValues, Action onReset,
-            Action<Collider, Action> registerButton, Material button, Material plate, Material text)
-            : base(registerButton, button, plate, text)
+        public TuningPanel(Tuning tuning, Action onChanged, Action onLogValues, Action onReset, Action onClose,
+            Action<Collider, Action> register, PanelStyle style)
+            : base(register, style)
         {
+            close = onClose;
             t = tuning;
             changed = onChanged;
             logValues = onLogValues;
@@ -71,15 +72,16 @@ namespace BreakthroughGame
         {
             CreateRoot("Tuning Panel");
 
-            // Layout, top to bottom: tabs, six dial rows, presets, actions.
+            // Layout, top to bottom: title, tabs, six dial rows, presets, actions.
             const float width = 0.42f;
-            float top = 0.2f;
+            float y = 0f;
+            AddTitle("Tuning", y, width, () => close());
 
-            float y = top;
+            y -= RowHeight;
             for (int i = 0; i < 3; i++)
             {
                 int p = i;
-                tabTexts[i] = AddButton(new Vector3((i - 1) * 0.13f, y, 0f), 0.12f, pageNames[i], () => { page = p; Refresh(); });
+                tabButtons[i] = AddButton(new Vector3((i - 1) * 0.13f, y, 0f), 0.12f, pageNames[i], () => { page = p; Refresh(); });
             }
 
             for (int row = 0; row < Rows; row++)
@@ -89,8 +91,8 @@ namespace BreakthroughGame
                 var rowRoot = new GameObject("Row " + row);
                 rowRoot.transform.SetParent(Root, false);
                 rowObjects[row] = rowRoot;
-                labelTexts[row] = AddText(rowRoot.transform, new Vector3(-0.115f, y, -0.005f), new Vector2(0.17f, 0.036f), TextAlignmentOptions.MidlineLeft);
-                valueTexts[row] = AddText(rowRoot.transform, new Vector3(0.05f, y, -0.005f), new Vector2(0.1f, 0.036f), TextAlignmentOptions.Midline);
+                labelTexts[row] = AddText(rowRoot.transform, new Vector3(-0.115f, y, -0.005f), new Vector2(0.17f, 0.036f), TextAlignmentOptions.Left);
+                valueTexts[row] = AddText(rowRoot.transform, new Vector3(0.05f, y, -0.005f), new Vector2(0.1f, 0.036f), TextAlignmentOptions.Center);
                 AddButton(new Vector3(0.12f, y, 0f), 0.04f, "-", () => Nudge(r, -1), rowRoot.transform);
                 AddButton(new Vector3(0.17f, y, 0f), 0.04f, "+", () => Nudge(r, +1), rowRoot.transform);
             }
@@ -106,7 +108,7 @@ namespace BreakthroughGame
             y -= RowHeight;
             AddButton(new Vector3(-0.095f, y, 0f), 0.18f, "Log values", () => logValues());
             AddButton(new Vector3(0.095f, y, 0f), 0.18f, "Reset", () => resetAll());
-            AddPlate(width, top, y);
+            AddPlate(width, 0f, y);
 
             Refresh();
         }
@@ -131,8 +133,8 @@ namespace BreakthroughGame
 
         public void Refresh()
         {
-            for (int i = 0; i < tabTexts.Length; i++)
-                tabTexts[i].text = Mark(pageNames[i], i == page);
+            for (int i = 0; i < tabButtons.Length; i++)
+                tabButtons[i].Show(i == page);
             var list = pages[page];
             for (int row = 0; row < Rows; row++)
             {

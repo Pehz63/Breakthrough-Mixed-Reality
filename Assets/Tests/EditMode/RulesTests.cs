@@ -148,9 +148,25 @@ namespace BreakthroughGame.Tests
             log.Add(new Move(6, 6, 6, 5), false);
             log.Add(new Move(2, 3, 3, 4), true);
             Assert.AreEqual("1. b2-b3  g7-g6\n2. c4xd5", log.Format());
-            Assert.AreEqual("2. c4xd5", log.Format(1));
+            Assert.AreEqual(2, log.Lines);
+            Assert.IsNull(log.Result);
             log.TruncateTo(1);
             Assert.AreEqual("1. b2-b3", log.Format());
+        }
+
+        [Test]
+        public void MoveLogMarksTheWinningMoveAndAddsTheResult()
+        {
+            var white = new MoveLog();
+            white.Add(new Move(0, 6, 0, 7), false, true);
+            Assert.AreEqual("1. a7-a8#\n1-0", white.Format());
+
+            var black = new MoveLog();
+            black.Add(new Move(1, 1, 1, 2), false);
+            black.Add(new Move(6, 1, 7, 0), true, true);
+            Assert.AreEqual("1. b2-b3  g2xh1#\n0-1", black.Format());
+            black.TruncateTo(1);
+            Assert.IsNull(black.Result);
         }
 
         [Test]
