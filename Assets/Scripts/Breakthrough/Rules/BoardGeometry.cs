@@ -34,6 +34,55 @@ namespace BreakthroughGame
             row = Clamp((int)Math.Floor(z / squareSize + half));
         }
 
+        /// <summary>
+        /// The square a ray points at when pieces are solid cylinders: the first piece it enters, otherwise the square
+        /// where it meets the board. Everything is in board-local units, and <paramref name="t"/> is the ray parameter
+        /// of the hit.
+        /// </summary>
+        public static bool TryPickSolid(float ox, float oy, float oz, float dx, float dy, float dz, float squareSize,
+            float radius, float height, Func<int, int, bool> occupied, out int col, out int row, out float t)
+        {
+            col = row = -1;
+            t = float.MaxValue;
+            for (int c = 0; c < Position.Size; c++)
+                for (int r = 0; r < Position.Size; r++)
+                {
+                    if (!occupied(c, r)) continue;
+                    SquareCenter(c, r, squareSize, out float x, out float z);
+                    if (!TryHitCylinder(ox - x, oy, oz - z, dx, dy, dz, radius, height, out float hit) || hit >= t) continue;
+                    t = hit;
+                    col = c;
+                    row = r;
+                }
+            // Pieces stand on the board, so a piece that is hit is always in front of the surface.
+            if (col >= 0) return true;
+            if (dy == 0f) return false;
+            t = -oy / dy;
+            return t > 0f && TryGetSquare(ox + t * dx, oz + t * dz, squareSize, out col, out row);
+        }
+
+        /// <summary>Where a ray first meets the side or top of an upright cylinder standing on the origin.</summary>
+        static bool TryHitCylinder(float ox, float oy, float oz, float dx, float dy, float dz, float radius, float height, out float t)
+        {
+            t = float.MaxValue;
+            if (dy != 0f)
+            {
+                float top = (height - oy) / dy;
+                float x = ox + top * dx, z = oz + top * dz;
+                if (top > 0f && x * x + z * z <= radius * radius) t = top;
+            }
+            float a = dx * dx + dz * dz;
+            float b = 2f * (ox * dx + oz * dz);
+            float disc = b * b - 4f * a * (ox * ox + oz * oz - radius * radius);
+            if (a > 1e-12f && disc >= 0f)
+            {
+                float side = (-b - (float)Math.Sqrt(disc)) / (2f * a);
+                float y = oy + side * dy;
+                if (side > 0f && side < t && y >= 0f && y <= height) t = side;
+            }
+            return t < float.MaxValue;
+        }
+
         static int Clamp(int v) => v < 0 ? 0 : (v >= Position.Size ? Position.Size - 1 : v);
 
         /// <summary>Whether a square is dark. Square a0 is dark, like a chessboard with a dark near-left corner.</summary>

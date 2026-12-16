@@ -60,7 +60,7 @@ namespace BreakthroughGame
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v2.4";
+        const string Version = "v2.5";
         string lastSource = "";
         // The placed pose is stored relative to the headset's tracking space (the real room), not the world. If
         // anything moves the rig (locomotion, recentering), the board stays put in the room.
@@ -102,7 +102,10 @@ namespace BreakthroughGame
             public OVRHand hand;
             public List<Oculus.Interaction.Input.Hand> joints;
             public bool prevPinch, prevGrab;
-            public readonly Queue<Ray> history = new Queue<Ray>();
+            // The last moments of what this pointer was on, what its hand point was touching, and where it aimed.
+            public readonly VoteWindow<Target> pointed = new VoteWindow<Target>();
+            public readonly VoteWindow<int> touched = new VoteWindow<int>();
+            public readonly Queue<(float time, Ray ray)> rays = new Queue<(float time, Ray ray)>();
         }
         readonly List<Source> sources = new List<Source>();
 
@@ -114,18 +117,47 @@ namespace BreakthroughGame
             /// <summary>Where the hand or controller tip is, in world space, when known.</summary>
             public bool hasPoint;
             public Vector3 point;
-            public Ray ray, stableRay;
+            /// <summary>The current ray, and the one from a press window ago for placing the board.</summary>
+            public Ray ray, pastRay;
+            /// <summary>What a ray press this frame acts on.</summary>
+            public Target target;
+            /// <summary>The square, col * size + row, whose piece a touch grab this frame takes. -1 for none.</summary>
+            public int reach;
             public string source;
         }
 
-        // ---------- Grab state ----------
-
-        /// <summary>One frame's best guess of which square the held piece is over, with how long that frame lasted.</summary>
-        struct Vote
+        /// <summary>What a pointer is on: a button or panel, or a board square. The default is nothing.</summary>
+        readonly struct Target : IEquatable<Target>
         {
-            public float time, weight;
-            public int square;
+            public readonly Collider ui;
+            // One more than the square index, so that the default means no square.
+            readonly int cell;
+
+            public Target(Collider ui)
+            {
+                this.ui = ui;
+                cell = 0;
+            }
+
+            public Target(int col, int row)
+            {
+                ui = null;
+                cell = col * Position.Size + row + 1;
+            }
+
+            public bool TryGetSquare(out int col, out int row)
+            {
+                col = cell > 0 ? (cell - 1) / Position.Size : -1;
+                row = cell > 0 ? (cell - 1) % Position.Size : -1;
+                return cell > 0;
+            }
+
+            public bool Equals(Target other) => ui == other.ui && cell == other.cell;
+            public override bool Equals(object obj) => obj is Target other && Equals(other);
+            public override int GetHashCode() => (ui != null ? ui.GetHashCode() : 0) * 397 ^ cell;
         }
+
+        // ---------- Grab state ----------
 
         class Grab
         {
@@ -136,17 +168,27 @@ namespace BreakthroughGame
             public int col, row, origin;
             public string source;
             public int target = -1;
-            public readonly List<Vote> votes = new List<Vote>();
+            public readonly VoteWindow<int> votes = new VoteWindow<int>();
+            // A ray hold does not move the piece until the pointer has left the spot it was pressed on.
+            public bool started, engaged;
+            public Vector3 start;
         }
 
-        // The ghost and the drop both use the square that got the most hover time in tuning.voteWindow, so the flick of
-        // releasing cannot change the result. A held piece snaps to a legal square only when it is within
+        /// <summary>How far, in squares, the pointer travels on the board before a press becomes a drag.</summary>
+        const float DragStartSquares = 0.5f;
+
+        // Presses, the ghost and the drop all use whatever got the most time in tuning.voteWindow, so the flick of
+        // pressing or releasing cannot change the result. A held piece snaps to a legal square only when it is within
         // tuning.snapRadius square sizes of its center.
 
         Grab grab;
         string lockedSource;
         List<Move> selDests;
-        readonly float[] voteSums = new float[Position.Size * Position.Size + 1];
+
+        Cell Mine => pos.SideToMove == Side.White ? Cell.White : Cell.Black;
+
+        /// <summary>Whether the selected piece can move to a square.</summary>
+        bool IsDestination(int c, int r) => selDests != null && selDests.Exists(m => m.Dx == c && m.Dy == r);
 
         Transform Head => rig != null ? rig.centerEyeAnchor : (Camera.main != null ? Camera.main.transform : transform);
 
@@ -485,7 +527,7 @@ namespace BreakthroughGame
                 Debug.Log($"[Breakthrough {Version}] Press from {aim.source}, placing={placing}, aim valid={aim.valid}");
             UpdateExtras(aim);
             // Buttons and the tuning panel work even while the board is being placed.
-            if (placing && aim.valid && aim.down && TryPressButton(aim.stableRay, false))
+            if (placing && aim.valid && aim.down && TryPressButton(aim.target, false))
             {
                 PollAI();
                 return;
@@ -504,7 +546,7 @@ namespace BreakthroughGame
                     UpdateRayVisual(aim, point, true);
                     if (aim.down)
                     {
-                        if (TryPlacementPoint(aim.stableRay, out Vector3 stablePoint)) PositionBoard(stablePoint);
+                        if (TryPlacementPoint(aim.pastRay, out Vector3 pastPoint)) PositionBoard(pastPoint);
                         placing = false;
                         RecordPlacement();
                         UpdateStatus();
@@ -531,12 +573,13 @@ namespace BreakthroughGame
                     if (aim.valid && aim.gDown && TryBeginDirectGrab(aim)) { }
                     else if (aim.valid && aim.down)
                     {
-                        if (movesPanel.TryBeginDrag(aim.ray))
+                        if (aim.target.ui == movesPanel.ListArea)
                         {
+                            movesPanel.BeginDrag(aim.ray);
                             draggingMoves = true;
                             lockedSource = aim.source;
                         }
-                        else HandlePress(aim.stableRay, aim.source);
+                        else Press(aim.target, aim.source);
                     }
                 }
             }
@@ -606,10 +649,17 @@ namespace BreakthroughGame
         /// <summary>Pointer square highlight, hand tip dot and debug volumes. Runs every frame.</summary>
         void UpdateExtras(Aim aim)
         {
+            // The lit square is the one a press would act on, or during a ray drag the one the piece would drop on.
             int pc = -1, pr = -1;
-            if (!placing && aim.valid && !(grab != null && grab.direct)) board.TryPick(aim.ray, out pc, out pr);
-            // Nothing on the board is pointed at while the ray is stopped by a button or panel.
-            if (pc >= 0 && Physics.Raycast(aim.ray, out RaycastHit ui, 5f) && buttons.ContainsKey(ui.collider)) pc = pr = -1;
+            if (grab == null)
+            {
+                if (!placing && aim.valid) aim.target.TryGetSquare(out pc, out pr);
+            }
+            else if (!grab.direct && grab.target >= 0)
+            {
+                pc = grab.target / Position.Size;
+                pr = grab.target % Position.Size;
+            }
             board.SetPointerSquare(pc, pr);
 
             if (tip != null)
@@ -806,18 +856,36 @@ namespace BreakthroughGame
                     if (avail)
                     {
                         ray = new Ray(s.hand.PointerPose.position, s.hand.PointerPose.forward);
-                        hasPoint = TryPinchPoint(s.joints, middle ? Oculus.Interaction.Input.HandJointId.HandMiddleTip : Oculus.Interaction.Input.HandJointId.HandIndexTip, out point);
+                        // Always the middle finger, since that is the one that grabs, so the touch vote does not jump
+                        // when the pinch starts.
+                        hasPoint = TryPinchPoint(s.joints, Oculus.Interaction.Input.HandJointId.HandMiddleTip, out point);
                     }
                 }
                 if (!avail)
                 {
-                    s.history.Clear();
+                    s.pointed.Clear();
+                    s.touched.Clear();
+                    s.rays.Clear();
                     s.prevGrab = false;
                     continue;
                 }
-                // A press nudges the pointer, so presses use the pose from a few frames earlier.
-                s.history.Enqueue(ray);
-                if (s.history.Count > 8) s.history.Dequeue();
+                // A press nudges the pointer and the hand, so it acts on what they were on most over the last moments,
+                // not counting the frame of the press itself.
+                float now = Time.time, window = tuning.voteWindow;
+                float weight = Mathf.Max(Time.deltaTime, 0.001f);
+                Target under = RayTarget(ray);
+                s.pointed.Trim(now, window);
+                if (!s.pointed.TryWinner(out Target target)) target = under;
+                s.pointed.Add(now, weight, under);
+
+                int touching = hasPoint && TryReach(point, out int reachCol, out int reachRow) ? reachCol * Position.Size + reachRow : -1;
+                s.touched.Trim(now, window);
+                if (!s.touched.TryWinner(out int reach)) reach = touching;
+                s.touched.Add(now, weight, touching);
+
+                s.rays.Enqueue((now, ray));
+                while (s.rays.Count > 1 && now - s.rays.Peek().time > window) s.rays.Dequeue();
+
                 string key = s.hand == null ? s.controller.ToString() : "Hand " + s.hand.GetHand();
                 // While a piece is held, only the controller or hand that picked it up is listened to.
                 if (lockedSource != null && key != lockedSource) continue;
@@ -834,7 +902,9 @@ namespace BreakthroughGame
                         hasPoint = hasPoint,
                         point = point,
                         ray = ray,
-                        stableRay = s.history.Peek(),
+                        pastRay = s.rays.Peek().ray,
+                        target = target,
+                        reach = reach,
                         source = key
                     };
             }
@@ -850,7 +920,9 @@ namespace BreakthroughGame
                     held = Mouse.current.leftButton.isPressed,
                     up = Mouse.current.leftButton.wasReleasedThisFrame,
                     ray = mouseRay,
-                    stableRay = mouseRay,
+                    pastRay = mouseRay,
+                    target = RayTarget(mouseRay),
+                    reach = -1,
                     source = "Mouse"
                 };
             }
@@ -922,23 +994,33 @@ namespace BreakthroughGame
         {
             placing = false;
             RecordPlacement();
-            HandlePress(ray);
+            Press(RayTarget(ray));
+        }
+
+        /// <summary>What a ray is on right now: the nearest button or panel, or the piece or square on the board.</summary>
+        Target RayTarget(Ray ray)
+        {
+            bool onUi = Physics.Raycast(ray, out RaycastHit hit, 5f) && buttons.ContainsKey(hit.collider);
+            int c = -1, r = -1;
+            float distance = 0f;
+            bool onBoard = !placing && board.TryPickSolid(ray, pos, out c, out r, out distance);
+            if (onUi && (!onBoard || hit.distance < distance)) return new Target(hit.collider);
+            return onBoard ? new Target(c, r) : default;
         }
 
         /// <param name="source">Which controller or hand pressed. When given, pressing one of your pieces also picks it up.</param>
-        void HandlePress(Ray ray, string source = null)
+        void Press(Target target, string source = null)
         {
-            if (TryPressButton(ray)) return;
+            if (TryPressButton(target)) return;
             if (gameOver || aiTask != null) return;
             if (options.aiEnabled && pos.SideToMove == Side.Black) return;
-            if (!board.TryPick(ray, out int c, out int r))
+            if (!target.TryGetSquare(out int c, out int r))
             {
                 ClearSelection();
                 return;
             }
-            Cell mine = pos.SideToMove == Side.White ? Cell.White : Cell.Black;
             int dir = pos.SideToMove == Side.White ? 1 : -1;
-            if (pos[c, r] == mine)
+            if (pos[c, r] == Mine)
             {
                 Select(c, r);
                 if (source != null) BeginGrab(c, r, source);
@@ -953,12 +1035,13 @@ namespace BreakthroughGame
         }
 
         /// <summary>
-        /// Runs the button or panel control the ray points at. Returns false when it points at none. A blank part of a
+        /// Runs the button or panel control being pressed. Returns false when the target is not one. A blank part of a
         /// panel has no action but still takes the press, unless <paramref name="panelsBlock"/> is false.
         /// </summary>
-        bool TryPressButton(Ray ray, bool panelsBlock = true)
+        bool TryPressButton(Target target, bool panelsBlock = true)
         {
-            if (!Physics.Raycast(ray, out RaycastHit hit, 5f) || !buttons.TryGetValue(hit.collider, out var action)) return false;
+            // The target looks back a moment, so its panel may have closed since.
+            if (target.ui == null || !target.ui.gameObject.activeInHierarchy || !buttons.TryGetValue(target.ui, out var action)) return false;
             if (action == null) return panelsBlock;
             action();
             return true;
@@ -981,6 +1064,7 @@ namespace BreakthroughGame
         void BeginGrab(int c, int r, string source)
         {
             if (!board.BeginHold(c, r)) return;
+            board.SetHover(-1, -1);
             grab = new Grab { col = c, row = r, origin = c * Position.Size + r, source = source };
             lockedSource = source;
             Debug.Log($"[Breakthrough {Version}] Grab {(char)('a' + c)}{r + 1} with {source}");
@@ -1006,21 +1090,6 @@ namespace BreakthroughGame
             if (selDests != null)
                 foreach (var m in selDests) Consider(m.Dx, m.Dy);
             return best;
-        }
-
-        /// <summary>Square with the most hover time in the window. Ties go to the one hovered most recently.</summary>
-        int WindowedTarget(List<Vote> votes)
-        {
-            Array.Clear(voteSums, 0, voteSums.Length);
-            float max = 0f;
-            foreach (var v in votes)
-            {
-                float s = voteSums[v.square + 1] += v.weight;
-                if (s > max) max = s;
-            }
-            for (int i = votes.Count - 1; i >= 0; i--)
-                if (voteSums[votes[i].square + 1] >= max - 1e-6f) return votes[i].square;
-            return -1;
         }
 
         bool CanMoveNow() => !gameOver && aiTask == null && !(options.aiEnabled && pos.SideToMove == Side.Black);
@@ -1055,14 +1124,31 @@ namespace BreakthroughGame
 
         void UpdateHover(Aim aim)
         {
-            if (aim.valid && aim.hasPoint && CanMoveNow() && TryReach(aim.point, out int c, out int r)) board.SetHover(c, r);
-            else board.SetHover(-1, -1);
+            // Swell the piece a press would take: the one a hand is touching, otherwise the one the ray is on.
+            int c = -1, r = -1;
+            if (aim.valid && CanMoveNow())
+            {
+                if (aim.hasPoint && aim.reach >= 0)
+                {
+                    c = aim.reach / Position.Size;
+                    r = aim.reach % Position.Size;
+                }
+                else if (aim.target.TryGetSquare(out int tc, out int tr) && (pos[tc, tr] == Mine || IsDestination(tc, tr)))
+                {
+                    c = tc;
+                    r = tr;
+                }
+            }
+            board.SetHover(c, r);
         }
 
         /// <summary>Picks up the piece the hand or controller is touching. Returns false when nothing is in reach.</summary>
         bool TryBeginDirectGrab(Aim aim)
         {
-            if (!aim.hasPoint || !CanMoveNow() || !TryReach(aim.point, out int c, out int r)) return false;
+            if (!aim.hasPoint || !CanMoveNow() || aim.reach < 0) return false;
+            int c = aim.reach / Position.Size, r = aim.reach % Position.Size;
+            // The vote looks back a moment, so check the piece is still there to take.
+            if (pos[c, r] != Mine) return false;
             Select(c, r);
             if (!board.BeginHold(c, r, true)) return false;
             board.SetHover(-1, -1);
@@ -1083,18 +1169,16 @@ namespace BreakthroughGame
         }
 
         /// <summary>Records which square the held piece is over this frame and updates the ghost from the windowed result.</summary>
-        void SampleGrab(Grab g, Vector3 local)
+        void SampleGrab(Grab g, int square)
         {
             float now = Time.time;
-            g.votes.Add(new Vote { time = now, weight = Mathf.Max(Time.deltaTime, 0.001f), square = NearestCandidate(local) });
-            float window = tuning.voteWindow;
-            g.votes.RemoveAll(v => now - v.time > window);
-            g.target = WindowedTarget(g.votes);
+            g.votes.Add(now, Mathf.Max(Time.deltaTime, 0.001f), square);
+            g.votes.Trim(now, tuning.voteWindow);
+            g.votes.TryWinner(out g.target);
             if (g.target >= 0 && g.target != g.origin)
             {
                 int tc = g.target / Position.Size, tr = g.target % Position.Size;
-                Cell mine = pos.SideToMove == Side.White ? Cell.White : Cell.Black;
-                board.ShowGhost(tc, tr, mine, pos[tc, tr] != Cell.Empty);
+                board.ShowGhost(tc, tr, Mine, pos[tc, tr] != Cell.Empty);
             }
             else board.HideGhost();
         }
@@ -1111,7 +1195,7 @@ namespace BreakthroughGame
                 {
                     Vector3 held = board.transform.InverseTransformPoint(aim.point) + g.offset;
                     board.MoveHoldLocal(held);
-                    SampleGrab(g, held);
+                    SampleGrab(g, NearestCandidate(held));
                 }
                 if (gone || released) EndGrab(gone);
                 return;
@@ -1121,8 +1205,28 @@ namespace BreakthroughGame
             // The release frame is not sampled, since letting go is when the pointer moves the most.
             if (!lost && !aim.up && board.TryHoldPoint(aim.ray, out Vector3 local))
             {
-                board.MoveHold(local);
-                SampleGrab(g, local);
+                // A tap must not move the piece. The ray that taps the top of a solid piece would reach the board
+                // behind it once the piece is lifted, so it stays home until the pointer really moves.
+                if (!g.started)
+                {
+                    g.started = true;
+                    g.start = local;
+                }
+                if (!g.engaged && (local - g.start).magnitude > board.squareSize * DragStartSquares) g.engaged = true;
+                if (g.engaged)
+                {
+                    // Only a piece that can be captured is solid while one is held. The others would hide legal squares.
+                    // Pointing at a capture target means its square, so the held piece jumps onto it.
+                    if (board.TryPickSolid(aim.ray, pos, out int c, out int r, out _, IsDestination)
+                        && IsDestination(c, r) && pos[c, r] != Cell.Empty)
+                    {
+                        BoardGeometry.SquareCenter(c, r, board.squareSize, out float x, out float z);
+                        local = new Vector3(x, 0f, z);
+                    }
+                    board.MoveHold(local);
+                    SampleGrab(g, NearestCandidate(local));
+                }
+                else SampleGrab(g, g.origin);
             }
             if (aim.up || lost) EndGrab(lost);
         }
@@ -1211,18 +1315,16 @@ namespace BreakthroughGame
                 end = placePoint;
                 hit = true;
             }
-            else if (Physics.Raycast(aim.ray, out RaycastHit h, 3f))
+            else
             {
-                end = h.point;
-                hit = true;
+                bool onUi = Physics.Raycast(aim.ray, out RaycastHit h, 3f);
+                // The dot passes through whatever the held piece passes through.
+                var solid = grab != null && grab.engaged ? (Func<int, int, bool>)IsDestination : null;
+                bool onBoard = board.TryPickSolid(aim.ray, pos, out _, out _, out float distance, solid);
+                hit = onUi || onBoard;
+                if (onUi && (!onBoard || h.distance < distance)) end = h.point;
+                else end = aim.ray.GetPoint(onBoard ? distance : 1.5f);
             }
-            else if (board != null && board.TryPick(aim.ray, out _, out _))
-            {
-                new Plane(board.transform.up, board.transform.position).Raycast(aim.ray, out float t);
-                end = aim.ray.GetPoint(t);
-                hit = true;
-            }
-            else end = aim.ray.GetPoint(1.5f);
 
             line.enabled = true;
             line.SetPosition(0, aim.ray.origin);

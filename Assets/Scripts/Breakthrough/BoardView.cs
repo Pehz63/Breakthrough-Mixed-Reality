@@ -394,14 +394,20 @@ namespace BreakthroughGame
             }
         }
 
-        /// <summary>Intersects a world-space ray with the board plane and returns the square under it, if any.</summary>
-        public bool TryPick(Ray worldRay, out int col, out int row)
+        /// <summary>
+        /// The square a world ray points at. Pieces are solid, so pointing at any part of one picks its square and not
+        /// the square behind it. <paramref name="solid"/> narrows which pieces stop the ray. Null means all of them.
+        /// </summary>
+        public bool TryPickSolid(Ray worldRay, Position pos, out int col, out int row, out float distance,
+            System.Func<int, int, bool> solid = null)
         {
-            col = row = -1;
-            var plane = new Plane(transform.up, transform.position);
-            if (!plane.Raycast(worldRay, out float t) || t > 10f) return false;
-            Vector3 local = transform.InverseTransformPoint(worldRay.GetPoint(t));
-            return BoardGeometry.TryGetSquare(local.x, local.z, squareSize, out col, out row);
+            // InverseTransformVector keeps the board's scale, so the ray parameter stays a world distance.
+            Vector3 o = transform.InverseTransformPoint(worldRay.origin);
+            Vector3 d = transform.InverseTransformVector(worldRay.direction);
+            bool hit = BoardGeometry.TryPickSolid(o.x, o.y, o.z, d.x, d.y, d.z, squareSize,
+                squareSize * pieceDiameterFraction * 0.5f, pieceHeight,
+                (c, r) => pos[c, r] != Cell.Empty && (solid == null || solid(c, r)), out col, out row, out distance);
+            return hit && distance < 10f;
         }
     }
 }

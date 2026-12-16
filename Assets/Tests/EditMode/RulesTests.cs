@@ -170,6 +170,48 @@ namespace BreakthroughGame.Tests
         }
 
         [Test]
+        public void PiecesAreSolidToThePointer()
+        {
+            // From the near side and above, aimed at the middle of the top of the piece on d2.
+            const float size = 0.05f, radius = 0.018f, height = 0.024f;
+            BoardGeometry.SquareCenter(3, 1, size, out float x, out float z);
+            float oy = 0.2f, oz = -0.4f, dy = height - oy, dz = z - oz;
+            System.Func<int, int, bool> onD2 = (c, r) => c == 3 && r == 1;
+
+            Assert.IsTrue(BoardGeometry.TryPickSolid(x, oy, oz, 0f, dy, dz, size, radius, height, onD2, out int col, out int row, out float t));
+            Assert.AreEqual((3, 1), (col, row));
+            Assert.AreEqual(1f, t, 1e-4f);
+
+            // Without the piece the same ray reaches the square behind, and so does one that passes beside it.
+            BoardGeometry.TryPickSolid(x, oy, oz, 0f, dy, dz, size, radius, height, (c, r) => false, out col, out row, out _);
+            Assert.AreEqual((3, 2), (col, row));
+            BoardGeometry.TryPickSolid(x + 0.022f, oy, oz, 0f, dy, dz, size, radius, height, onD2, out col, out row, out _);
+            Assert.AreEqual((3, 2), (col, row));
+        }
+
+        [Test]
+        public void VoteWindowKeepsTheLongestHeldValueThroughAFlick()
+        {
+            var votes = new VoteWindow<int>();
+            Assert.IsFalse(votes.TryWinner(out _));
+            votes.Add(0.00f, 0.01f, 7);
+            votes.Add(0.01f, 0.01f, 7);
+            votes.Add(0.02f, 0.01f, 9);
+            votes.TryWinner(out int winner);
+            Assert.AreEqual(7, winner);
+
+            // A tie goes to the newer value.
+            votes.Add(0.03f, 0.01f, 9);
+            votes.TryWinner(out winner);
+            Assert.AreEqual(9, winner);
+
+            // Everything old is forgotten, but the newest sample stays.
+            votes.Trim(1f, 0.2f);
+            Assert.IsTrue(votes.TryWinner(out winner));
+            Assert.AreEqual(9, winner);
+        }
+
+        [Test]
         public void EveryAiStrengthTakesAWinningMove()
         {
             var p = new Position();

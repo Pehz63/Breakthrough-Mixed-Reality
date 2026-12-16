@@ -106,23 +106,31 @@ namespace BreakthroughGame
             Redraw();
         }
 
-        /// <summary>Starts a drag when the ray is on the list.</summary>
-        public bool TryBeginDrag(Ray ray)
+        /// <summary>The part of the panel that can be dragged.</summary>
+        public Collider ListArea => listArea;
+
+        public void BeginDrag(Ray ray)
         {
-            if (!Visible || !Physics.Raycast(ray, out RaycastHit hit, 5f) || hit.collider != listArea) return false;
-            dragStartY = Root.InverseTransformPoint(hit.point).y;
+            TryPanelHeight(ray, out dragStartY);
             dragStartBack = back;
-            return true;
         }
 
         /// <summary>The list follows the pointer, so pulling down shows earlier moves.</summary>
         public void Drag(Ray ray)
         {
-            var plane = new Plane(Root.forward, Root.position);
-            if (!plane.Raycast(ray, out float t)) return;
-            float y = Root.InverseTransformPoint(ray.GetPoint(t)).y;
+            if (!TryPanelHeight(ray, out float y)) return;
             back = dragStartBack + Mathf.RoundToInt((dragStartY - y) / LineHeight);
             Redraw();
+        }
+
+        /// <summary>How far up the panel a ray crosses its plane.</summary>
+        bool TryPanelHeight(Ray ray, out float y)
+        {
+            y = 0f;
+            var plane = new Plane(Root.forward, Root.position);
+            if (!plane.Raycast(ray, out float t)) return false;
+            y = Root.InverseTransformPoint(ray.GetPoint(t)).y;
+            return true;
         }
 
         void Redraw()

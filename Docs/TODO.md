@@ -32,3 +32,4 @@ Outstanding work for the Breakthrough MR demo. Completed items are marked `[x]` 
 - [x] Record move history, on a panel and in a file per game (v2.3).
 - [x] AI menu with on/off and strength settings (v2.3).
 - [x] Move list with chess notation for wins, scrolling and hiding, clocks at the far edge, panels that face the player, and panel toggles in the board buttons (v2.4).
+- [x] Pieces are solid to the pointer ray, and one press window covers every press, grab and drop (v2.5).

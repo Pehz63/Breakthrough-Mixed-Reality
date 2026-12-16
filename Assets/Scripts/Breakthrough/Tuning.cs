@@ -31,7 +31,10 @@ namespace BreakthroughGame
         public float controllerGrabOffset = -0.02f;
         /// <summary>A held piece snaps to a legal square when it is within this many squares of its center.</summary>
         public float snapRadius = 1.5f;
-        /// <summary>The landing square is the one hovered longest in this many seconds before release.</summary>
+        /// <summary>
+        /// Every press, grab and drop acts on what was pointed at or touched longest in this many seconds before it, so
+        /// the twitch of working a button does not change the result.
+        /// </summary>
         public float voteWindow = 0.2f;
 
         // View

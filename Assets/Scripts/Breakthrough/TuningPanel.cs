@@ -53,7 +53,7 @@ namespace BreakthroughGame
                     new Dial { name = "Reach above", format = "0.000 m", get = () => t.reachAbove, set = v => t.reachAbove = v, step = 0.005f, min = 0.01f, max = 0.2f },
                     new Dial { name = "Ctrl offset", format = "0.000 m", get = () => t.controllerGrabOffset, set = v => t.controllerGrabOffset = v, step = 0.01f, min = -0.05f, max = 0.2f },
                     new Dial { name = "Snap radius", format = "0.00 sq", get = () => t.snapRadius, set = v => t.snapRadius = v, step = 0.05f, min = 0.4f, max = 1.5f },
-                    new Dial { name = "Snap window", format = "0.0 s", get = () => t.voteWindow, set = v => t.voteWindow = v, step = 0.1f, min = 0.1f, max = 1.5f },
+                    new Dial { name = "Press window", format = "0.0 s", get = () => t.voteWindow, set = v => t.voteWindow = v, step = 0.1f, min = 0.1f, max = 1.5f },
                 },
                 new List<Dial>
                 {
