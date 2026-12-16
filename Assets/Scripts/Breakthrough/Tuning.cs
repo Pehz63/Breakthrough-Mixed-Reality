@@ -21,6 +21,8 @@ namespace BreakthroughGame
         public float pieceDiameter = 0.72f;
         /// <summary>Piece height. Independent of the board size.</summary>
         public float pieceHeight = 0.024f;
+        /// <summary>Thickness of the board, which rests on the table, so this is also how high its top sits.</summary>
+        public float boardThickness = 0.01f;
 
         // Touch (middle finger or grip: the piece goes to the hand)
         /// <summary>How far from a piece's center, sideways, the hand can be and still touch it.</summary>
@@ -45,6 +47,12 @@ namespace BreakthroughGame
         public float tipSize = 0.024f;
         public bool hideControllers = true;
         public bool debugView = false;
+
+        // Occlusion
+        /// <summary>Real objects in front of the board hide it, using the headset's depth map.</summary>
+        public bool occlusion = true;
+        /// <summary>Real surfaces lower than this above the table the board rests on never hide it, in meters.</summary>
+        public float occlusionMargin = 0.015f;
 
         // Buzz (controller vibration)
         /// <summary>Vibration strength from 0 to 1, scaled up or down per event.</summary>
@@ -103,11 +111,12 @@ namespace BreakthroughGame
             string F(float v) => v.ToString("0.####", CultureInfo.InvariantCulture);
             string B(bool v) => v ? "1" : "0";
             var buzzes = string.Join("+", Array.FindAll((Buzz[])Enum.GetValues(typeof(Buzz)), Buzzes));
-            return $"squareSize={F(squareSize)} pieceDiameter={F(pieceDiameter)} pieceHeight={F(pieceHeight)} "
+            return $"squareSize={F(squareSize)} pieceDiameter={F(pieceDiameter)} pieceHeight={F(pieceHeight)} boardThickness={F(boardThickness)} "
                  + $"reachRadius={F(reachRadius)} reachBelow={F(reachBelow)} reachAbove={F(reachAbove)} "
                  + $"controllerGrabOffset={F(controllerGrabOffset)} snapRadius={F(snapRadius)} voteWindow={F(voteWindow)} "
                  + $"showRay={B(showRay)} rayWidth={F(rayWidth)} reticleSize={F(reticleSize)} "
                  + $"showTip={B(showTip)} tipSize={F(tipSize)} hideControllers={B(hideControllers)} debugView={B(debugView)} "
+                 + $"occlusion={B(occlusion)} occlusionMargin={F(occlusionMargin)} "
                  + $"buzzStrength={F(buzzStrength)} buzzLength={F(buzzLength)} buzzOn={buzzes}";
         }
     }

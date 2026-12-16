@@ -14,7 +14,7 @@ namespace BreakthroughGame
             public string name, format;
             public Func<float> get;
             public Action<float> set;
-            public float step, min, max;
+            public float step, min, max = float.PositiveInfinity;
             public bool isBool;
         }
 
@@ -54,33 +54,36 @@ namespace BreakthroughGame
             {
                 new List<Dial>
                 {
-                    new Dial { name = "Board size", format = "0.000 m", get = () => t.squareSize, set = v => t.squareSize = v, step = 0.005f, min = 0.03f, max = 0.14f },
-                    new Dial { name = "Piece width", format = "0.00", get = () => t.pieceDiameter, set = v => t.pieceDiameter = v, step = 0.04f, min = 0.5f, max = 0.95f },
-                    new Dial { name = "Piece height", format = "0.000 m", get = () => t.pieceHeight, set = v => t.pieceHeight = v, step = 0.002f, min = 0.004f, max = 0.08f },
+                    new Dial { name = "Board size", format = "0.000 m", get = () => t.squareSize, set = v => t.squareSize = v, step = 0.005f, min = 0.005f },
+                    new Dial { name = "Thickness", format = "0.000 m", get = () => t.boardThickness, set = v => t.boardThickness = v, step = 0.002f, min = float.NegativeInfinity },
+                    new Dial { name = "Piece width", format = "0.00", get = () => t.pieceDiameter, set = v => t.pieceDiameter = v, step = 0.04f },
+                    new Dial { name = "Piece height", format = "0.000 m", get = () => t.pieceHeight, set = v => t.pieceHeight = v, step = 0.002f },
+                    new Dial { name = "Occlusion", isBool = true, get = () => t.occlusion ? 1f : 0f, set = v => t.occlusion = v > 0.5f, step = 1f },
+                    new Dial { name = "Table margin", format = "0.000 m", get = () => t.occlusionMargin, set = v => t.occlusionMargin = v, step = 0.005f, min = float.NegativeInfinity },
                 },
                 new List<Dial>
                 {
-                    new Dial { name = "Reach radius", format = "0.000 m", get = () => t.reachRadius, set = v => t.reachRadius = v, step = 0.005f, min = 0.01f, max = 0.12f },
-                    new Dial { name = "Reach below", format = "0.000 m", get = () => t.reachBelow, set = v => t.reachBelow = v, step = 0.005f, min = 0f, max = 0.1f },
-                    new Dial { name = "Reach above", format = "0.000 m", get = () => t.reachAbove, set = v => t.reachAbove = v, step = 0.005f, min = 0.01f, max = 0.2f },
-                    new Dial { name = "Ctrl offset", format = "0.000 m", get = () => t.controllerGrabOffset, set = v => t.controllerGrabOffset = v, step = 0.01f, min = -0.05f, max = 0.2f },
-                    new Dial { name = "Snap radius", format = "0.00 sq", get = () => t.snapRadius, set = v => t.snapRadius = v, step = 0.05f, min = 0.4f, max = 1.5f },
-                    new Dial { name = "Press window", format = "0.0 s", get = () => t.voteWindow, set = v => t.voteWindow = v, step = 0.1f, min = 0.1f, max = 1.5f },
+                    new Dial { name = "Reach radius", format = "0.000 m", get = () => t.reachRadius, set = v => t.reachRadius = v, step = 0.005f },
+                    new Dial { name = "Reach below", format = "0.000 m", get = () => t.reachBelow, set = v => t.reachBelow = v, step = 0.005f, min = float.NegativeInfinity },
+                    new Dial { name = "Reach above", format = "0.000 m", get = () => t.reachAbove, set = v => t.reachAbove = v, step = 0.005f, min = float.NegativeInfinity },
+                    new Dial { name = "Ctrl offset", format = "0.000 m", get = () => t.controllerGrabOffset, set = v => t.controllerGrabOffset = v, step = 0.01f, min = float.NegativeInfinity },
+                    new Dial { name = "Snap radius", format = "0.00 sq", get = () => t.snapRadius, set = v => t.snapRadius = v, step = 0.05f },
+                    new Dial { name = "Press window", format = "0.0 s", get = () => t.voteWindow, set = v => t.voteWindow = v, step = 0.1f },
                 },
                 new List<Dial>
                 {
-                    new Dial { name = "Ray line", isBool = true, get = () => t.showRay ? 1f : 0f, set = v => t.showRay = v > 0.5f, step = 1f, min = 0f, max = 1f },
-                    new Dial { name = "Ray width", format = "0.000 m", get = () => t.rayWidth, set = v => t.rayWidth = v, step = 0.001f, min = 0.001f, max = 0.02f },
-                    new Dial { name = "Hit dot size", format = "0.000 m", get = () => t.reticleSize, set = v => t.reticleSize = v, step = 0.004f, min = 0.004f, max = 0.05f },
-                    new Dial { name = "Hand tip", isBool = true, get = () => t.showTip ? 1f : 0f, set = v => t.showTip = v > 0.5f, step = 1f, min = 0f, max = 1f },
-                    new Dial { name = "Tip size", format = "0.000 m", get = () => t.tipSize, set = v => t.tipSize = v, step = 0.004f, min = 0.004f, max = 0.05f },
-                    new Dial { name = "Hide ctrl", isBool = true, get = () => t.hideControllers ? 1f : 0f, set = v => t.hideControllers = v > 0.5f, step = 1f, min = 0f, max = 1f },
-                    new Dial { name = "Debug view", isBool = true, get = () => t.debugView ? 1f : 0f, set = v => t.debugView = v > 0.5f, step = 1f, min = 0f, max = 1f },
+                    new Dial { name = "Ray line", isBool = true, get = () => t.showRay ? 1f : 0f, set = v => t.showRay = v > 0.5f, step = 1f },
+                    new Dial { name = "Ray width", format = "0.000 m", get = () => t.rayWidth, set = v => t.rayWidth = v, step = 0.001f },
+                    new Dial { name = "Hit dot size", format = "0.000 m", get = () => t.reticleSize, set = v => t.reticleSize = v, step = 0.004f },
+                    new Dial { name = "Hand tip", isBool = true, get = () => t.showTip ? 1f : 0f, set = v => t.showTip = v > 0.5f, step = 1f },
+                    new Dial { name = "Tip size", format = "0.000 m", get = () => t.tipSize, set = v => t.tipSize = v, step = 0.004f },
+                    new Dial { name = "Hide ctrl", isBool = true, get = () => t.hideControllers ? 1f : 0f, set = v => t.hideControllers = v > 0.5f, step = 1f },
+                    new Dial { name = "Debug view", isBool = true, get = () => t.debugView ? 1f : 0f, set = v => t.debugView = v > 0.5f, step = 1f },
                 },
                 new List<Dial>
                 {
-                    new Dial { name = "Strength", format = "0.0", get = () => t.buzzStrength, set = v => t.buzzStrength = v, step = 0.1f, min = 0.1f, max = 1f },
-                    new Dial { name = "Length", format = "0.00 s", get = () => t.buzzLength, set = v => t.buzzLength = v, step = 0.01f, min = 0.02f, max = 0.2f },
+                    new Dial { name = "Strength", format = "0.0", get = () => t.buzzStrength, set = v => t.buzzStrength = v, step = 0.1f },
+                    new Dial { name = "Length", format = "0.00 s", get = () => t.buzzLength, set = v => t.buzzLength = v, step = 0.01f },
                 },
             };
         }
@@ -147,7 +150,8 @@ namespace BreakthroughGame
             var d = list[row];
             float v = d.isBool ? (d.get() > 0.5f ? 0f : 1f) : d.get() + dir * d.step;
             v = Mathf.Clamp(v, d.min, d.max);
-            if (!d.isBool) v = Mathf.Round(v / d.step) * d.step;
+            // Adding zero turns a rounded negative zero into zero.
+            if (!d.isBool) v = Mathf.Round(v / d.step) * d.step + 0f;
             d.set(Mathf.Clamp(v, d.min, d.max));
             Changed();
             // Feel the new strength or length straight away.

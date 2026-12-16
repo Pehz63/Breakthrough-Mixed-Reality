@@ -32,6 +32,7 @@ public static class BreakthroughSceneSetup
             m = new Material(Shader.Find(shader));
             AssetDatabase.CreateAsset(m, path);
         }
+        m.shader = Shader.Find(shader);
         m.color = c;
         if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
         if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.3f);
@@ -39,19 +40,14 @@ public static class BreakthroughSceneSetup
         return m;
     }
 
-    /// <summary>A translucent unlit material. Keywords are set here so the transparent variant ships in builds.</summary>
+    const string Lit = "Breakthrough/Lit Occluded", Unlit = "Breakthrough/Unlit Occluded";
+
+    /// <summary>A translucent unlit material.</summary>
     static Material GhostMat(string name, Color c)
     {
-        var m = Mat(name, "Universal Render Pipeline/Unlit", c);
-        m.SetFloat("_Surface", 1f);
-        m.SetFloat("_Blend", 0f);
-        m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
-        m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-        m.SetFloat("_SrcBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
-        m.SetFloat("_DstBlendAlpha", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        var m = Mat(name, Unlit, c);
         m.SetFloat("_ZWrite", 0f);
         m.SetOverrideTag("RenderType", "Transparent");
-        m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
         m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
         EditorUtility.SetDirty(m);
         return m;
@@ -77,7 +73,7 @@ public static class BreakthroughSceneSetup
         var gc = Object.FindAnyObjectByType<GameController>();
         if (gc != null)
         {
-            gc.panelMat = Mat("Panel", "Universal Render Pipeline/Lit", new Color(0.08f, 0.09f, 0.12f));
+            gc.panelMat = Mat("Panel", Lit, new Color(0.08f, 0.09f, 0.12f));
             EditorUtility.SetDirty(gc);
         }
         AssetDatabase.SaveAssets();
@@ -106,16 +102,15 @@ public static class BreakthroughSceneSetup
             }
         }
 
-        const string lit = "Universal Render Pipeline/Lit", unlit = "Universal Render Pipeline/Unlit";
         var boardGo = new GameObject("Breakthrough Board");
         var bv = boardGo.AddComponent<BoardView>();
-        bv.lightMat = Mat("TileLight", lit, new Color(0.93f, 0.86f, 0.70f));
-        bv.darkMat = Mat("TileDark", lit, new Color(0.33f, 0.20f, 0.12f));
-        bv.whiteMat = Mat("PieceWhite", lit, new Color(0.95f, 0.95f, 0.92f));
-        bv.blackMat = Mat("PieceBlack", lit, new Color(0.07f, 0.07f, 0.08f));
-        bv.selectMat = Mat("MarkSelect", unlit, new Color(1f, 0.9f, 0.2f));
-        bv.legalMat = Mat("MarkLegal", unlit, new Color(0.2f, 0.9f, 0.3f));
-        bv.captureMat = Mat("MarkCapture", unlit, new Color(0.95f, 0.2f, 0.2f));
+        bv.lightMat = Mat("TileLight", Lit, new Color(0.93f, 0.86f, 0.70f));
+        bv.darkMat = Mat("TileDark", Lit, new Color(0.33f, 0.20f, 0.12f));
+        bv.whiteMat = Mat("PieceWhite", Lit, new Color(0.95f, 0.95f, 0.92f));
+        bv.blackMat = Mat("PieceBlack", Lit, new Color(0.07f, 0.07f, 0.08f));
+        bv.selectMat = Mat("MarkSelect", Unlit, new Color(1f, 0.9f, 0.2f));
+        bv.legalMat = Mat("MarkLegal", Unlit, new Color(0.2f, 0.9f, 0.3f));
+        bv.captureMat = Mat("MarkCapture", Unlit, new Color(0.95f, 0.2f, 0.2f));
         AssignGhostMaterials(bv);
 
         var depthGo = new GameObject("Environment Depth");
@@ -127,10 +122,11 @@ public static class BreakthroughSceneSetup
         gc.board = bv;
         gc.rig = Object.FindAnyObjectByType<OVRCameraRig>();
         gc.envRaycast = erm;
-        gc.buttonMat = Mat("Button", lit, new Color(0.15f, 0.35f, 0.6f));
-        gc.rayMat = Mat("Ray", unlit, new Color(0.4f, 0.8f, 1f));
+        gc.buttonMat = Mat("Button", Lit, new Color(0.15f, 0.35f, 0.6f));
+        gc.rayMat = Mat("Ray", Unlit, new Color(0.4f, 0.8f, 1f));
         gc.textMat = AssetDatabase.LoadAssetAtPath<Material>("Assets/Materials/Breakthrough/TextB_URP.mat");
-        gc.panelMat = Mat("Panel", lit, new Color(0.08f, 0.09f, 0.12f));
+        gc.textMat.shader = Shader.Find("Breakthrough/Text Occluded");
+        gc.panelMat = Mat("Panel", Lit, new Color(0.08f, 0.09f, 0.12f));
 
         AssetDatabase.SaveAssets();
         EditorSceneManager.MarkSceneDirty(scene);

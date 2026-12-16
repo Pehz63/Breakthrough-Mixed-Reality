@@ -5,7 +5,6 @@ Outstanding work for the Breakthrough MR demo. Completed items are marked `[x]` 
 ## Open
 
 - [ ] Delete the unused class scripts `A2Interaction.cs`, `A3TalkingCube.cs` and `A3TriggerInput.cs` from `Assets/Scripts` in the Unity editor.
-- [ ] Depth occlusion so a real hand in front of the board hides the board. Needs the Environment Depth occlusion shaders on the board materials and a device build.
 
 ## Done
 
@@ -37,3 +36,5 @@ Outstanding work for the Breakthrough MR demo. Completed items are marked `[x]` 
 - [x] Thumbstick flick to move the piece being pointed at (v2.6).
 - [x] Premove while the computer is to move (v2.6).
 - [x] Controller vibration for game events, adjustable in the tuning panel (v2.6).
+- [x] Depth occlusion: real hands and objects in front of the board hide it (v2.7).
+- [x] Board thickness, adjustable in the tuning panel, with the board resting on the table (v2.7).

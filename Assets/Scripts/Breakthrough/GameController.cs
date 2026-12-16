@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using Meta.XR;
+using Meta.XR.EnvironmentDepth;
 using TMPro;
 using UnityEngine;
 #if ENABLE_INPUT_SYSTEM
@@ -71,11 +72,12 @@ namespace BreakthroughGame
         /// <summary>The computer never replies sooner than this, which is also the time there is to queue a move.</summary>
         const float ReplySeconds = 0.5f;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v2.6";
+        const string Version = "v2.7";
         string lastSource = "";
         // The placed pose is stored relative to the headset's tracking space (the real room), not the world. If
         // anything moves the rig (locomotion, recentering), the board stays put in the room.
         Vector3 placedLocalPos;
+        readonly List<Transform> buttonRoots = new List<Transform>();
         Quaternion placedLocalRot = Quaternion.identity;
         Vector3 lastRigPos;
         float nextRigLog;
@@ -101,6 +103,10 @@ namespace BreakthroughGame
         LineRenderer line;
         Transform reticle;
         Transform tip;
+        EnvironmentDepthManager depth;
+        bool loggedDepth;
+        static readonly int BoardPlaneId = Shader.PropertyToID("_BreakthroughBoardPlane");
+        static readonly int OcclusionMarginId = Shader.PropertyToID("_BreakthroughOcclusionMargin");
         readonly List<GameObject> debugVolumes = new List<GameObject>();
         readonly List<Renderer> controllerRenderers = new List<Renderer>();
         float nextControllerScan;
@@ -249,6 +255,7 @@ namespace BreakthroughGame
             if (rig == null) rig = FindAnyObjectByType<OVRCameraRig>();
             if (rig != null) lastRigPos = rig.transform.position;
             if (envRaycast == null) envRaycast = FindAnyObjectByType<EnvironmentRaycastManager>();
+            depth = FindAnyObjectByType<EnvironmentDepthManager>();
 
             if (rig != null)
             {
@@ -318,7 +325,8 @@ namespace BreakthroughGame
         void RecordPlacement()
         {
             Transform space = TrackingSpace;
-            placedLocalPos = space != null ? space.InverseTransformPoint(board.transform.position) : board.transform.position;
+            Vector3 table = board.transform.position - Vector3.up * tuning.boardThickness;
+            placedLocalPos = space != null ? space.InverseTransformPoint(table) : table;
             placedLocalRot = space != null ? Quaternion.Inverse(space.rotation) * board.transform.rotation : board.transform.rotation;
         }
 
@@ -670,7 +678,7 @@ namespace BreakthroughGame
                         shownRealSurface = usingRealSurface;
                         UpdateStatus();
                     }
-                    UpdateRayVisual(aim, point, true);
+                    UpdateRayVisual(aim, point + Vector3.up * tuning.boardThickness, true);
                     if (aim.down)
                     {
                         if (TryPlacementPoint(aim.pastRay, out Vector3 pastPoint)) PositionBoard(pastPoint);
@@ -839,11 +847,13 @@ namespace BreakthroughGame
             {
                 Transform space = TrackingSpace;
                 Vector3 wantPos = space != null ? space.TransformPoint(placedLocalPos) : placedLocalPos;
+                wantPos += Vector3.up * tuning.boardThickness;
                 Quaternion wantRot = space != null ? space.rotation * placedLocalRot : placedLocalRot;
                 if ((board.transform.position - wantPos).sqrMagnitude > 1e-6f || Quaternion.Angle(board.transform.rotation, wantRot) > 0.1f)
                     board.transform.SetPositionAndRotation(wantPos, wantRot);
             }
             LogRigMovement();
+            UpdateOcclusion();
 
             // Menus stand to the right of the board and the move list to the left, all facing the player.
             float half = board.HalfExtent * board.transform.lossyScale.x;
@@ -855,6 +865,22 @@ namespace BreakthroughGame
             UpdateButtons();
 
             UpdateControllerVisibility();
+        }
+
+        /// <summary>
+        /// Tells the shaders where the table under the board is, so that real things above it hide the board and the
+        /// table itself does not.
+        /// </summary>
+        void UpdateOcclusion()
+        {
+            Vector3 up = board.transform.up;
+            Shader.SetGlobalVector(BoardPlaneId, new Vector4(up.x, up.y, up.z, -Vector3.Dot(up, board.transform.position - up * tuning.boardThickness)));
+            Shader.SetGlobalFloat(OcclusionMarginId, tuning.occlusionMargin);
+            if (!loggedDepth && depth != null && depth.IsDepthAvailable)
+            {
+                loggedDepth = true;
+                Debug.Log($"[Breakthrough {Version}] Environment depth available, occlusion {(tuning.occlusion ? "on" : "off")}");
+            }
         }
 
         // ---------- Feedback that depends on the tuning values ----------
@@ -910,7 +936,7 @@ namespace BreakthroughGame
                         BoardGeometry.SquareCenter(c, r, board.squareSize, out float x, out float z);
                         float below = tuning.reachBelow / sc, above = tuning.reachAbove / sc, rad = tuning.reachRadius / sc;
                         v.transform.localPosition = new Vector3(x, (above - below) * 0.5f, z);
-                        v.transform.localScale = new Vector3(rad * 2f, (above + below) * 0.5f, rad * 2f);
+                        v.transform.localScale = new Vector3(rad * 2f, Mathf.Max(0f, above + below) * 0.5f, rad * 2f);
                         v.SetActive(true);
                     }
             }
@@ -1010,10 +1036,15 @@ namespace BreakthroughGame
             // The board is scaled as a whole. Squares are 0.05 in its own units, so the scale is the ratio.
             float scale = tuning.squareSize / board.squareSize;
             board.transform.localScale = Vector3.one * scale;
-            board.pieceDiameterFraction = Mathf.Clamp(tuning.pieceDiameter, 0.5f, 0.95f);
+            // At zero or below, the board is a thin sheet at that height.
+            board.SetTileThickness(Mathf.Max(tuning.boardThickness, 0.0001f) / scale);
+            // The buttons rest on the table beside the board, not level with its top.
+            foreach (var b in buttonRoots)
+                b.localPosition = new Vector3(b.localPosition.x, -tuning.boardThickness / scale, b.localPosition.z);
+            board.pieceDiameterFraction = tuning.pieceDiameter;
 
             // Piece height is set in world meters, so it stays put when the board size changes.
-            float localHeight = tuning.pieceHeight / scale;
+            float localHeight = Mathf.Max(tuning.pieceHeight, 0.0001f) / scale;
             if (!Mathf.Approximately(localHeight, board.pieceHeight))
             {
                 CancelGrab();
@@ -1031,6 +1062,7 @@ namespace BreakthroughGame
             }
             if (reticle != null) reticle.localScale = Vector3.one * tuning.reticleSize;
             if (tip != null) tip.localScale = Vector3.one * tuning.tipSize;
+            if (depth != null) depth.OcclusionShadersMode = tuning.occlusion ? OcclusionShadersMode.SoftOcclusion : OcclusionShadersMode.None;
             tuningPanel?.Refresh();
         }
 
@@ -1210,7 +1242,8 @@ namespace BreakthroughGame
             if (fwd.sqrMagnitude < 1e-4f) fwd = Head.forward;
             fwd.y = 0f;
             if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
-            board.transform.SetPositionAndRotation(point, Quaternion.LookRotation(fwd.normalized, Vector3.up));
+            // The point is on the table. The board's origin is its top surface.
+            board.transform.SetPositionAndRotation(point + Vector3.up * tuning.boardThickness, Quaternion.LookRotation(fwd.normalized, Vector3.up));
         }
 
         /// <summary>The vibration events, so tests can watch them.</summary>
@@ -1550,7 +1583,10 @@ namespace BreakthroughGame
             tipGo.name = "Grab Tip";
             Destroy(tipGo.GetComponent<Collider>());
             tipGo.transform.SetParent(transform, false);
-            tipGo.GetComponent<MeshRenderer>().sharedMaterial = rayMat;
+            // Never hidden by real objects: the grab point is between the fingers or inside the real controller.
+            var tipMat = new Material(rayMat);
+            tipMat.SetFloat("_Occlude", 0f);
+            tipGo.GetComponent<MeshRenderer>().sharedMaterial = tipMat;
             tipGo.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             tipGo.SetActive(false);
             tip = tipGo.transform;
@@ -1692,6 +1728,7 @@ namespace BreakthroughGame
             var root = new GameObject("Button " + label);
             root.transform.SetParent(board.transform, false);
             root.transform.localPosition = new Vector3(x, 0f, z);
+            buttonRoots.Add(root.transform);
 
             var b = GameObject.CreatePrimitive(PrimitiveType.Cube);
             b.name = "Body";

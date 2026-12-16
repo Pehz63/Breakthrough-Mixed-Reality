@@ -15,6 +15,7 @@ namespace BreakthroughGame
         }
 
         readonly List<Vote> votes = new List<Vote>();
+        readonly List<T> counted = new List<T>();
 
         public void Clear() => votes.Clear();
 
@@ -38,16 +39,20 @@ namespace BreakthroughGame
             var same = EqualityComparer<T>.Default;
             winner = default;
             float best = 0f;
-            // Newest first, so a tie keeps the newer value.
+            counted.Clear();
+            // Newest first, so a tie keeps the newer value. Each value is summed once, so a long window stays cheap.
             for (int i = votes.Count - 1; i >= 0; i--)
             {
+                T value = votes[i].value;
+                if (counted.Contains(value)) continue;
+                counted.Add(value);
                 float sum = 0f;
                 foreach (var v in votes)
-                    if (same.Equals(v.value, votes[i].value)) sum += v.weight;
+                    if (same.Equals(v.value, value)) sum += v.weight;
                 if (sum > best + 1e-6f)
                 {
                     best = sum;
-                    winner = votes[i].value;
+                    winner = value;
                 }
             }
             return votes.Count > 0;

@@ -29,7 +29,7 @@ namespace BreakthroughGame
         readonly GameObject[,] pieces = new GameObject[Position.Size, Position.Size];
         readonly Cell[,] pieceCells = new Cell[Position.Size, Position.Size];
         readonly List<GameObject> markers = new List<GameObject>();
-        bool tilesBuilt;
+        Transform tiles;
         Side breathing = Side.None;
 
         [Header("Grabbing")]
@@ -207,11 +207,22 @@ namespace BreakthroughGame
             if (ghost != null) ghost.SetActive(false);
         }
 
+        /// <summary>Thickness in board units. The tiles keep their top surface at height zero.</summary>
+        public void SetTileThickness(float thickness)
+        {
+            tileThickness = thickness;
+            if (tiles == null) return;
+            foreach (Transform t in tiles)
+            {
+                t.localPosition = new Vector3(t.localPosition.x, -thickness * 0.5f, t.localPosition.z);
+                t.localScale = new Vector3(t.localScale.x, thickness, t.localScale.z);
+            }
+        }
+
         void BuildTiles()
         {
-            if (tilesBuilt) return;
-            tilesBuilt = true;
-            var parent = new GameObject("Tiles").transform;
+            if (tiles != null) return;
+            var parent = tiles = new GameObject("Tiles").transform;
             parent.SetParent(transform, false);
             for (int c = 0; c < Position.Size; c++)
                 for (int r = 0; r < Position.Size; r++)
