@@ -6,11 +6,8 @@ using UnityEngine;
 
 namespace BreakthroughGame
 {
-    /// <summary>
-    /// A floating panel of +/- dials for the Tuning values, pressed with the pointer ray like the board buttons.
-    /// It is built from plain cubes and TextMeshPro text, and is positioned each frame by GameController.
-    /// </summary>
-    public class TuningPanel
+    /// <summary>A floating panel of +/- dials for the Tuning values.</summary>
+    public class TuningPanel : FloatingPanel
     {
         class Dial
         {
@@ -22,13 +19,8 @@ namespace BreakthroughGame
         }
 
         const int Rows = 6;
-        const float RowHeight = 0.042f;
-        const float FontSize = 0.16f;
-
         readonly Tuning t;
         readonly Action changed, logValues, resetAll;
-        readonly Action<Collider, Action> register;
-        readonly Material buttonMat, plateMat, textMat;
         readonly string[] pageNames = { "Board", "Touch", "View" };
         readonly List<Dial>[] pages;
         readonly TextMeshPro[] labelTexts = new TextMeshPro[Rows];
@@ -37,19 +29,14 @@ namespace BreakthroughGame
         readonly TextMeshPro[] tabTexts = new TextMeshPro[3];
         int page;
 
-        public Transform Root { get; private set; }
-
         public TuningPanel(Tuning tuning, Action onChanged, Action onLogValues, Action onReset,
             Action<Collider, Action> registerButton, Material button, Material plate, Material text)
+            : base(registerButton, button, plate, text)
         {
             t = tuning;
             changed = onChanged;
             logValues = onLogValues;
             resetAll = onReset;
-            register = registerButton;
-            buttonMat = button;
-            plateMat = plate;
-            textMat = text;
             pages = new[]
             {
                 new List<Dial>
@@ -80,17 +67,13 @@ namespace BreakthroughGame
             };
         }
 
-        public void Build(Transform parent)
+        public void Build()
         {
-            var root = new GameObject("Tuning Panel");
-            root.transform.SetParent(parent, false);
-            Root = root.transform;
+            CreateRoot("Tuning Panel");
 
             // Layout, top to bottom: tabs, six dial rows, presets, actions.
             const float width = 0.42f;
             float top = 0.2f;
-            float height = 9 * RowHeight + 0.02f;
-            AddBox(Root, "Plate", new Vector3(0f, top - height * 0.5f + RowHeight * 0.5f, 0.006f), new Vector3(width, height, 0.004f), plateMat, null);
 
             float y = top;
             for (int i = 0; i < 3; i++)
@@ -123,6 +106,7 @@ namespace BreakthroughGame
             y -= RowHeight;
             AddButton(new Vector3(-0.095f, y, 0f), 0.18f, "Log values", () => logValues());
             AddButton(new Vector3(0.095f, y, 0f), 0.18f, "Reset", () => resetAll());
+            AddPlate(width, top, y);
 
             Refresh();
         }
@@ -148,7 +132,7 @@ namespace BreakthroughGame
         public void Refresh()
         {
             for (int i = 0; i < tabTexts.Length; i++)
-                tabTexts[i].text = i == page ? "<b>[" + pageNames[i] + "]</b>" : pageNames[i];
+                tabTexts[i].text = Mark(pageNames[i], i == page);
             var list = pages[page];
             for (int row = 0; row < Rows; row++)
             {
@@ -167,50 +151,6 @@ namespace BreakthroughGame
                 string[] parts = d.format.Split(' ');
                 valueTexts[row].text = d.get().ToString(parts[0], CultureInfo.InvariantCulture) + (parts.Length > 1 ? " " + parts[1] : "");
             }
-        }
-
-        // ---------- Building blocks ----------
-
-        GameObject AddBox(Transform parent, string name, Vector3 localPos, Vector3 scale, Material mat, Action action)
-        {
-            var b = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            b.name = name;
-            b.transform.SetParent(parent, false);
-            b.transform.localPosition = localPos;
-            b.transform.localScale = scale;
-            var mr = b.GetComponent<MeshRenderer>();
-            mr.sharedMaterial = mat;
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            mr.receiveShadows = false;
-            var col = b.GetComponent<Collider>();
-            if (action != null) register(col, action);
-            else UnityEngine.Object.Destroy(col);
-            return b;
-        }
-
-        TextMeshPro AddText(Transform parent, Vector3 localPos, Vector2 size, TextAlignmentOptions align)
-        {
-            var go = new GameObject("Text");
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = localPos;
-            var tmp = go.AddComponent<TextMeshPro>();
-            tmp.alignment = align;
-            tmp.enableAutoSizing = false;
-            tmp.fontSize = FontSize;
-            tmp.textWrappingMode = TextWrappingModes.NoWrap;
-            tmp.rectTransform.sizeDelta = size;
-            tmp.color = Color.white;
-            if (textMat != null) tmp.fontSharedMaterial = textMat;
-            return tmp;
-        }
-
-        TextMeshPro AddButton(Vector3 localPos, float width, string label, Action action, Transform parent = null)
-        {
-            parent = parent != null ? parent : Root;
-            AddBox(parent, "Button " + label, localPos, new Vector3(width, 0.034f, 0.008f), buttonMat, action);
-            var text = AddText(parent, localPos + new Vector3(0f, 0f, -0.0055f), new Vector2(width, 0.034f), TextAlignmentOptions.Midline);
-            text.text = label;
-            return text;
         }
     }
 }

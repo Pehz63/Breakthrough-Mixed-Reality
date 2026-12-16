@@ -63,6 +63,8 @@ public static class BreakthroughSceneSetup
         bv.ghostBlackMat = GhostMat("GhostBlack", new Color(0.30f, 0.30f, 0.34f, 0.65f));
         bv.pointerMat = GhostMat("PointerSquare", new Color(1f, 0.95f, 0.4f, 0.3f));
         bv.debugMat = GhostMat("DebugVolume", new Color(0.2f, 1f, 0.4f, 0.18f));
+        bv.arrowMat = GhostMat("HintArrow", new Color(0.1f, 0.75f, 1f, 0.85f));
+        bv.arrowAltMat = GhostMat("HintArrowAlt", new Color(0.1f, 0.75f, 1f, 0.4f));
         EditorUtility.SetDirty(bv);
     }
 

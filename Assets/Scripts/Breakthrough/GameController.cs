@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using Meta.XR;
 using TMPro;
@@ -30,8 +31,6 @@ namespace BreakthroughGame
         public Material textMat;
 
         [Header("Settings")]
-        public bool aiEnabled = true;
-        [Range(1, 5)] public int aiDepth = 3;
         [Tooltip("When no real surface is hit, the board is placed this far below the head.")]
         public float fallbackDrop = 0.5f;
 
@@ -41,16 +40,19 @@ namespace BreakthroughGame
 
         /// <summary>Live-adjustable numbers. Edited from the in-headset panel and saved between runs.</summary>
         Tuning tuning;
-        TuningPanel panel;
-        GameObject panelRoot;
-        bool panelVisible;
+        TuningPanel tuningPanel;
+
+        /// <summary>AI, hint and timer choices, set from the menus and saved between runs.</summary>
+        Options options;
+        AiMenu aiMenu;
+        ScorePanel scorePanel;
 
         Position pos;
         readonly Stack<Position> history = new Stack<Position>();
         bool placing = true;
         bool usingRealSurface, shownRealSurface;
         /// <summary>Shown in the status text and logs so a stale build is easy to spot. Bump on every change.</summary>
-        const string Version = "v2.2";
+        const string Version = "v2.3";
         string lastSource = "";
         // The placed pose is stored relative to the headset's tracking space (the real room), not the world. If
         // anything moves the rig (locomotion, recentering), the board stays put in the room.
@@ -66,8 +68,16 @@ namespace BreakthroughGame
         int version, aiVersion;
         float aiStartTime;
 
+        readonly MoveLog moveLog = new MoveLog();
+        string gameFile;
+        float whiteTime, blackTime;
+        int shownSeconds = -1;
+
+        // Recommended moves are searched on a worker thread. positionId changes whenever the board does.
+        Task<List<Move>> hintTask;
+        int positionId, hintTaskKey, shownHintKey = -1;
+
         TextMeshPro statusText;
-        TextMeshPro aiLabel;
         readonly Dictionary<Collider, Action> buttons = new Dictionary<Collider, Action>();
         LineRenderer line;
         Transform reticle;
@@ -132,7 +142,11 @@ namespace BreakthroughGame
 
         Transform Head => rig != null ? rig.centerEyeAnchor : (Camera.main != null ? Camera.main.transform : transform);
 
-        void Awake() => tuning = Tuning.Load();
+        void Awake()
+        {
+            tuning = Tuning.Load();
+            options = Options.Load();
+        }
 
         void Start()
         {
@@ -165,7 +179,7 @@ namespace BreakthroughGame
             BuildRayVisuals();
             BuildStatusText();
             BuildButtons();
-            BuildPanel();
+            BuildPanels();
 
             NewGame();
             ApplyTuning();
@@ -236,11 +250,16 @@ namespace BreakthroughGame
             aiTask = null;
             pos = Position.Start();
             history.Clear();
+            moveLog.Clear();
+            gameFile = null;
+            whiteTime = blackTime = 0f;
+            positionId++;
             gameOver = false;
             winner = Side.None;
             ClearSelection();
             board.Rebuild(pos);
             UpdateStatus();
+            RefreshScore();
             MaybeStartAI();
         }
 
@@ -250,21 +269,60 @@ namespace BreakthroughGame
             CancelGrab();
             version++;
             pos = history.Pop();
-            if (aiEnabled)
+            if (options.aiEnabled)
                 while (history.Count > 0 && pos.SideToMove == Side.Black) pos = history.Pop();
             gameOver = false;
             winner = Side.None;
             ClearSelection();
             board.Rebuild(pos);
+            moveLog.TruncateTo(pos.HalfMove);
+            positionId++;
             UpdateStatus();
+            RefreshScore();
+            SaveGameRecord();
         }
+
+        // ---------- Menu choices ----------
 
         void ToggleAI()
         {
-            aiEnabled = !aiEnabled;
-            if (aiLabel != null) aiLabel.text = aiEnabled ? "AI: On" : "AI: Off";
+            options.aiEnabled = !options.aiEnabled;
+            options.Save();
+            // A move still being searched must not be played after the computer is turned off.
+            if (!options.aiEnabled) CancelAI();
+            CancelGrab();
+            ClearSelection();
             UpdateStatus();
             MaybeStartAI();
+        }
+
+        void SetStrength(AiStrength strength)
+        {
+            options.strength = strength;
+            options.Save();
+            if (aiTask == null) return;
+            CancelAI();
+            MaybeStartAI();
+        }
+
+        void SetArrows(int count)
+        {
+            options.arrows = count;
+            options.Save();
+        }
+
+        void ToggleTimer()
+        {
+            options.timer = !options.timer;
+            options.Save();
+            RefreshScore();
+        }
+
+        void CancelAI()
+        {
+            if (aiTask == null) return;
+            version++;
+            aiTask = null;
         }
 
         void BeginPlacing()
@@ -279,7 +337,9 @@ namespace BreakthroughGame
         void PlayMove(Move m)
         {
             history.Push(pos.Clone());
+            moveLog.Add(m, Rules.IsCapture(pos, m));
             Side w = Rules.Apply(pos, m);
+            positionId++;
             board.ApplyMove(m);
             ClearSelection();
             if (w != Side.None)
@@ -288,17 +348,19 @@ namespace BreakthroughGame
                 winner = w;
             }
             UpdateStatus();
+            RefreshScore();
+            SaveGameRecord();
             MaybeStartAI();
         }
 
         void MaybeStartAI()
         {
-            if (!aiEnabled || gameOver || aiTask != null || pos.SideToMove != Side.Black) return;
+            if (!options.aiEnabled || gameOver || aiTask != null || pos.SideToMove != Side.Black) return;
             var snapshot = pos.Clone();
-            int depth = aiDepth;
+            AiStrength strength = options.strength;
             aiVersion = ++version;
             aiStartTime = Time.time;
-            aiTask = Task.Run(() => SimpleAI.Choose(snapshot, depth, new System.Random()));
+            aiTask = Task.Run(() => SimpleAI.Choose(snapshot, strength, new System.Random()));
             UpdateStatus();
         }
 
@@ -315,6 +377,79 @@ namespace BreakthroughGame
             }
             if (aiVersion != version || gameOver) return;
             PlayMove(task.Result);
+        }
+
+        // ---------- Clocks, record and hints ----------
+
+        /// <summary>Time runs for the side to move once the first move is made. It runs even while hidden.</summary>
+        void UpdateClocks()
+        {
+            if (placing || gameOver || moveLog.Count == 0) return;
+            if (pos.SideToMove == Side.White) whiteTime += Time.deltaTime;
+            else blackTime += Time.deltaTime;
+            if ((int)(whiteTime + blackTime) != shownSeconds) RefreshScore();
+        }
+
+        void RefreshScore()
+        {
+            if (scorePanel == null) return;
+            shownSeconds = (int)(whiteTime + blackTime);
+            scorePanel.ShowClocks(options.timer, whiteTime, blackTime, gameOver ? Side.None : pos.SideToMove);
+            scorePanel.ShowMoves(moveLog);
+        }
+
+        /// <summary>Rewrites this game's text file after every change, so a crash loses nothing.</summary>
+        void SaveGameRecord()
+        {
+            try
+            {
+                if (gameFile == null)
+                {
+                    string dir = Path.Combine(Application.persistentDataPath, "games");
+                    Directory.CreateDirectory(dir);
+                    gameFile = Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + ".txt");
+                    Debug.Log($"[Breakthrough {Version}] Recording this game to {gameFile}");
+                }
+                string black = options.aiEnabled ? "computer (" + options.strength + ")" : "player";
+                string result = gameOver ? (winner == Side.White ? "White wins" : "Black wins") : "unfinished";
+                File.WriteAllText(gameFile,
+                    $"Breakthrough {Version}\nWhite: player\nBlack: {black}\nResult: {result}\n"
+                    + $"Time: White {ScorePanel.Clock(whiteTime)}, Black {ScorePanel.Clock(blackTime)}\n\n"
+                    + moveLog.Format() + "\n");
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("Could not save the game record: " + e.Message);
+            }
+        }
+
+        /// <summary>Shows recommended moves as arrows whenever a person is to move and arrows are turned on.</summary>
+        void UpdateHints()
+        {
+            if (options.arrows <= 0 || placing || !CanMoveNow())
+            {
+                board.HideArrows();
+                shownHintKey = -1;
+                return;
+            }
+            int key = positionId * 10 + options.arrows;
+            if (hintTask != null && hintTask.IsCompleted)
+            {
+                if (hintTask.IsFaulted) Debug.LogError("Hint search failed: " + hintTask.Exception);
+                if (hintTaskKey == key)
+                {
+                    if (!hintTask.IsFaulted) board.ShowArrows(hintTask.Result);
+                    shownHintKey = key;
+                }
+                hintTask = null;
+            }
+            if (shownHintKey == key) return;
+            board.HideArrows();
+            if (hintTask != null) return;
+            var snapshot = pos.Clone();
+            int count = options.arrows;
+            hintTaskKey = key;
+            hintTask = Task.Run(() => SimpleAI.Hints(snapshot, count, new System.Random()));
         }
 
         // ---------- Input ----------
@@ -379,6 +514,8 @@ namespace BreakthroughGame
                 }
             }
             PollAI();
+            UpdateClocks();
+            UpdateHints();
         }
 
         void LateUpdate()
@@ -396,15 +533,11 @@ namespace BreakthroughGame
             }
             LogRigMovement();
 
-            // The panel stands to the right of the board at a fixed world size, tilted toward the player's head.
-            if (panelRoot != null)
-            {
-                float half = board.HalfExtent * board.transform.lossyScale.x;
-                Quaternion tilt = Quaternion.Euler(25f, 0f, 0f);
-                panelRoot.transform.SetPositionAndRotation(
-                    board.transform.TransformPoint(Vector3.zero) + board.transform.rotation * new Vector3(half + 0.27f, 0.17f, 0f),
-                    board.transform.rotation * tilt);
-            }
+            // Menus stand to the right of the board and the score panel to the left.
+            float half = board.HalfExtent * board.transform.lossyScale.x;
+            PlacePanel(tuningPanel, half + 0.27f);
+            PlacePanel(aiMenu, half + 0.27f);
+            PlacePanel(scorePanel, -(half + 0.14f));
 
             UpdateControllerVisibility();
         }
@@ -483,15 +616,42 @@ namespace BreakthroughGame
             controllersWereHidden = hide;
         }
 
-        // ---------- Tuning ----------
+        // ---------- Panels and tuning ----------
 
-        void BuildPanel()
+        void BuildPanels()
         {
-            panel = new TuningPanel(tuning, OnTuningChanged, LogTuning, ResetTuning,
-                (col, action) => buttons[col] = action, buttonMat, panelMat != null ? panelMat : board.darkMat, textMat);
-            panel.Build(null);
-            panelRoot = panel.Root.gameObject;
-            panelRoot.SetActive(panelVisible);
+            Action<Collider, Action> register = (col, action) => buttons[col] = action;
+            Material plate = panelMat != null ? panelMat : board.darkMat;
+            tuningPanel = new TuningPanel(tuning, OnTuningChanged, LogTuning, ResetTuning, register, buttonMat, plate, textMat);
+            tuningPanel.Build();
+            tuningPanel.Visible = false;
+            aiMenu = new AiMenu(options, ToggleAI, SetStrength, SetArrows, register, buttonMat, plate, textMat);
+            aiMenu.Build();
+            aiMenu.Visible = false;
+            scorePanel = new ScorePanel(ToggleTimer, register, buttonMat, plate, textMat);
+            scorePanel.Build();
+        }
+
+        /// <summary>Stands a panel beside the board at a fixed world size, tilted toward the player's head.</summary>
+        void PlacePanel(FloatingPanel p, float x)
+        {
+            if (p == null || p.Root == null) return;
+            p.Root.SetPositionAndRotation(
+                board.transform.position + board.transform.rotation * new Vector3(x, 0.17f, 0f),
+                board.transform.rotation * Quaternion.Euler(25f, 0f, 0f));
+        }
+
+        // Both menus use the same spot, so opening one closes the other.
+        void ShowTuningPanel()
+        {
+            tuningPanel.Visible = !tuningPanel.Visible;
+            aiMenu.Visible = false;
+        }
+
+        void ShowAiMenu()
+        {
+            aiMenu.Visible = !aiMenu.Visible;
+            tuningPanel.Visible = false;
         }
 
         void OnTuningChanged()
@@ -537,7 +697,7 @@ namespace BreakthroughGame
             }
             if (reticle != null) reticle.localScale = Vector3.one * tuning.reticleSize;
             if (tip != null) tip.localScale = Vector3.one * tuning.tipSize;
-            panel?.Refresh();
+            tuningPanel?.Refresh();
         }
 
         Aim ReadAim()
@@ -708,7 +868,7 @@ namespace BreakthroughGame
         {
             if (TryPressButton(ray)) return;
             if (gameOver || aiTask != null) return;
-            if (aiEnabled && pos.SideToMove == Side.Black) return;
+            if (options.aiEnabled && pos.SideToMove == Side.Black) return;
             if (!board.TryPick(ray, out int c, out int r))
             {
                 ClearSelection();
@@ -797,7 +957,7 @@ namespace BreakthroughGame
             return -1;
         }
 
-        bool CanMoveNow() => !gameOver && aiTask == null && !(aiEnabled && pos.SideToMove == Side.Black);
+        bool CanMoveNow() => !gameOver && aiTask == null && !(options.aiEnabled && pos.SideToMove == Side.Black);
 
         /// <summary>The own piece that a hand or controller tip at a world point is touching, if any.</summary>
         bool TryReach(Vector3 worldPoint, out int c, out int r)
@@ -1038,7 +1198,7 @@ namespace BreakthroughGame
             else
             {
                 string who = pos.SideToMove == Side.White ? "White" : "Black";
-                s = aiEnabled ? "Your move (White)" : who + " to move";
+                s = options.aiEnabled ? "Your move (White)" : who + " to move";
             }
             statusText.text = "<b>Breakthrough " + Version + "</b>\n" + s;
         }
@@ -1054,9 +1214,8 @@ namespace BreakthroughGame
         void BuildButtons()
         {
             float z = -(board.HalfExtent + 0.045f);
-            // Measure with the longest form of the AI label so toggling it never overflows.
-            string[] labels = { "New Game", "Undo", "Move Board", "AI: Off" };
-            Action[] actions = { NewGame, Undo, BeginPlacing, ToggleAI };
+            string[] labels = { "New Game", "Undo", "Move Board", "AI Menu" };
+            Action[] actions = { NewGame, Undo, BeginPlacing, ShowAiMenu };
 
             var probeGo = new GameObject("Label Probe");
             var probe = probeGo.AddComponent<TextMeshPro>();
@@ -1078,23 +1237,15 @@ namespace BreakthroughGame
             for (int i = 0; i < labels.Length; i++)
             {
                 float width = want[i] * scale;
-                string text = i == 3 ? (aiEnabled ? "AI: On" : "AI: Off") : labels[i];
-                AddButton(text, left + width * 0.5f, width, z, actions[i], out var labelText);
-                if (i == 3) aiLabel = labelText;
+                AddButton(labels[i], left + width * 0.5f, width, z, actions[i]);
                 left += width + ButtonGap;
             }
 
             // A separate button at the near right corner, beyond the board edge, shows or hides the tuning panel.
-            AddButton("Tune", board.HalfExtent + 0.05f, 0.08f, z, TogglePanel, out _);
+            AddButton("Tune", board.HalfExtent + 0.05f, 0.08f, z, ShowTuningPanel);
         }
 
-        void TogglePanel()
-        {
-            panelVisible = !panelVisible;
-            if (panelRoot != null) panelRoot.SetActive(panelVisible);
-        }
-
-        void AddButton(string label, float x, float width, float z, Action action, out TextMeshPro labelText)
+        void AddButton(string label, float x, float width, float z, Action action)
         {
             // The root stays at unit scale so the label is not distorted. The cube child is the visual and the collider.
             var root = new GameObject("Button " + label);
@@ -1125,7 +1276,6 @@ namespace BreakthroughGame
             tmp.rectTransform.sizeDelta = new Vector2(width, 0.03f);
             tmp.color = Color.white;
             if (textMat != null) tmp.fontSharedMaterial = textMat;
-            labelText = tmp;
         }
     }
 }

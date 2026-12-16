@@ -139,5 +139,31 @@ namespace BreakthroughGame.Tests
             Assert.AreEqual(2, list.Count);
             Assert.AreEqual("ab(deep=6)@3.y@1", AgentPresets.FindByRole(list, "hard").CanonicalId);
         }
+
+        [Test]
+        public void MoveLogWritesNumberedLinesAndTruncates()
+        {
+            var log = new MoveLog();
+            log.Add(new Move(1, 1, 1, 2), false);
+            log.Add(new Move(6, 6, 6, 5), false);
+            log.Add(new Move(2, 3, 3, 4), true);
+            Assert.AreEqual("1. b2-b3  g7-g6\n2. c4xd5", log.Format());
+            Assert.AreEqual("2. c4xd5", log.Format(1));
+            log.TruncateTo(1);
+            Assert.AreEqual("1. b2-b3", log.Format());
+        }
+
+        [Test]
+        public void EveryAiStrengthTakesAWinningMove()
+        {
+            var p = new Position();
+            p[2, 6] = Cell.White;
+            p[0, 0] = Cell.White;
+            p[5, 3] = Cell.Black;
+            var rng = new System.Random(1);
+            foreach (AiStrength s in new[] { AiStrength.Easy, AiStrength.Normal, AiStrength.Hard })
+                for (int i = 0; i < 20; i++)
+                    Assert.AreEqual(7, SimpleAI.Choose(p, s, rng).Dy, s.ToString());
+        }
     }
 }

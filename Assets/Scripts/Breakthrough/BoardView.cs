@@ -56,6 +56,13 @@ namespace BreakthroughGame
         [Tooltip("Peak size change as a fraction of normal size.")]
         [Range(0f, 0.3f)] public float breathAmount = 0.08f;
 
+        [Header("Hint arrows")]
+        [Tooltip("Material for the best recommended move.")]
+        public Material arrowMat;
+        [Tooltip("Material for the other recommended moves.")]
+        public Material arrowAltMat;
+        readonly List<GameObject> arrows = new List<GameObject>();
+
         public float HalfExtent => Position.Size * squareSize * 0.5f;
 
         void Awake() => BuildTiles();
@@ -299,6 +306,56 @@ namespace BreakthroughGame
                 yield return null;
             }
             if (piece != null) piece.localPosition = target;
+        }
+
+        /// <summary>Draws an arrow for each recommended move, just above the pieces. The first is the best one.</summary>
+        public void ShowArrows(IList<Move> moves)
+        {
+            HideArrows();
+            for (int i = 0; i < moves.Count; i++)
+            {
+                if (i >= arrows.Count) arrows.Add(MakeArrow());
+                var go = arrows[i];
+                var m = moves[i];
+                Vector3 from = PieceLocalPosition(m.Sx, m.Sy), to = PieceLocalPosition(m.Dx, m.Dy);
+                Vector3 dir = (to - from).normalized;
+                var side = new Vector3(dir.z, 0f, -dir.x);
+                float k = i == 0 ? 1f : 0.65f;
+                Vector3 tail = from + dir * squareSize * 0.1f, tip = to + dir * squareSize * 0.2f;
+                Vector3 neck = tip - dir * squareSize * 0.38f * k;
+                Vector3 shaft = side * squareSize * 0.09f * k, head = side * squareSize * 0.24f * k;
+                // Lower ranks sit slightly lower, so the best arrow is on top where they cross.
+                float lift = pieceHeight * 0.6f + 0.008f - i * 0.0006f;
+                var up = new Vector3(0f, lift, 0f);
+                var mesh = go.GetComponent<MeshFilter>().sharedMesh;
+                mesh.Clear();
+                mesh.vertices = new[]
+                {
+                    tail - shaft + up, neck - shaft + up, neck + shaft + up, tail + shaft + up,
+                    neck - head + up, tip + up, neck + head + up,
+                };
+                mesh.triangles = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6 };
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                go.GetComponent<MeshRenderer>().sharedMaterial = i == 0 || arrowAltMat == null ? arrowMat : arrowAltMat;
+                go.SetActive(true);
+            }
+        }
+
+        public void HideArrows()
+        {
+            foreach (var a in arrows) if (a != null) a.SetActive(false);
+        }
+
+        GameObject MakeArrow()
+        {
+            var go = new GameObject("Hint Arrow");
+            go.transform.SetParent(transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = new Mesh { name = "Hint Arrow" };
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            return go;
         }
 
         public void ClearMarkers()

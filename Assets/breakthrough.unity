@@ -1710,6 +1710,8 @@ MonoBehaviour:
   holdHeight: 0.035
   breathPeriod: 2.4
   breathAmount: 0.08
+  arrowMat: {fileID: 2100000, guid: fe9f5cc02eac85a4c9ca115a71f2d4c1, type: 2}
+  arrowAltMat: {fileID: 2100000, guid: c021c99121e004a4ebc64b8316d1b09d, type: 2}
 --- !u!4 &1384207829
 Transform:
   m_ObjectHideFlags: 0
@@ -1760,8 +1762,6 @@ MonoBehaviour:
   buttonMat: {fileID: 2100000, guid: e480318cd8d897c40a7e6bbffa0e78ae, type: 2}
   rayMat: {fileID: 2100000, guid: ae974fe8b6e798241a1729facecee6e2, type: 2}
   textMat: {fileID: 2100000, guid: baaf22898b20f2241b636dbee4af0924, type: 2}
-  aiEnabled: 1
-  aiDepth: 3
   fallbackDrop: 0.5
   panelMat: {fileID: 2100000, guid: 58f7921f5ab44f94489e469d5ac8aa0a, type: 2}
 --- !u!4 &1556409732
