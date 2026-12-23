@@ -20,9 +20,10 @@ Play mode over Quest Link also works, except for depth occlusion, which needs a 
 
 ## Install the prebuilt app
 
-1. Connect the headset by USB.
-2. Install the APK with Meta Quest Developer Hub or `adb install -r <path to the APK>`.
-3. Open **Breakthrough** from the headset's app library.
+1. Download the APK from this repository's Releases page.
+2. Connect the headset by USB.
+3. Install the APK with Meta Quest Developer Hub or `adb install -r <path to the APK>`.
+4. Open **Breakthrough** from the headset's app library.
 
 If the install fails because of a signature mismatch, another app with the same package ID is already on the headset. Uninstall it first with `adb uninstall com.UnityTechnologies.com.unity.template.urpblank`.
 
